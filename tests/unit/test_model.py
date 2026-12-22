@@ -109,3 +109,17 @@ def test_attachment_examples(label: str, low_ea: bool) -> None:
     """Upstream example names imply these criterion outcomes."""
     ov = repro.ATTACHMENT_EXAMPLES[label]
     assert repro.run_point(repro.values_for(PSET, ov)).criterion.low_ea is low_ea
+
+
+def test_chunked_sweep_matches_local(tmp_path: Path) -> None:
+    """slurm path (chunk files + collect) gives the same arrays as the local path."""
+    grid = repro.upstream_grid(n=2, rho0=(0.1, 0.2))
+    n_chunks = repro.n_sweep_chunks(grid, chunk_size=3)
+    assert n_chunks == 3
+    for i in reversed(range(n_chunks)):  # order must not matter
+        repro.run_sweep_chunk(PSET, grid, i, 3, tmp_path, workers=2 if i else 1)
+    assert repro.missing_sweep_chunks(tmp_path, n_chunks) == []
+    merged = repro.collect_sweep(grid, 3, tmp_path)
+    local = repro.run_sweep(PSET, grid, workers=2)
+    for k in ("low_ea", "const_median", "cyc_mean", "success"):
+        np.testing.assert_array_equal(merged[k], local[k])

@@ -1,27 +1,45 @@
 """Generate and submit slurm job arrays (one array task per chunk) over ssh.
 
-Resources come from the ``[slurm]`` section of the experiment config. Nothing about the
-cluster is assumed here: partition, time, memory and the launcher command (nix run /
-venv / apptainer) must all be set in the config. See ARCH.md open questions 7 and 8.
+Resources come from a ``[slurm]`` table (an experiment config, or ``configs/vel.toml``).
+Cluster facts (partitions, limits, no nix on ``vel``) are recorded in ARCH.md.
+
+Workflow: :func:`sync_up` rsyncs the repo (including ``.git``, so manifests carry the
+exact rev), :func:`prepare_env` runs ``uv sync --frozen`` on the login node, then
+array jobs are rendered with :func:`render_array` and submitted with :func:`submit`.
 """
 
 from __future__ import annotations
 
 import shlex
 import subprocess
+import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
-from ode.runner import ExperimentConfig, SlurmConfig
+from ode.runner import ExperimentConfig, SlurmConfig, parse_slurm
+
+# Never ship local caches, results or the nix-store symlink to the cluster.
+SYNC_EXCLUDES: tuple[str, ...] = (
+    ".venv/",
+    ".direnv/",
+    "result",
+    "result-*",
+    "results/",
+    "data/upstream",
+    "__pycache__/",
+    ".hypothesis/",
+    ".pytest_cache/",
+    ".ruff_cache/",
+)
 
 
 class SlurmConfigError(ValueError):
     """The ``[slurm]`` section is missing or incomplete."""
 
 
-def require_slurm(cfg: ExperimentConfig) -> SlurmConfig:
-    s = cfg.slurm
+def check_slurm(s: SlurmConfig | None, where: str) -> SlurmConfig:
     if s is None:
-        raise SlurmConfigError(f"{cfg.path} has no [slurm] section")
+        raise SlurmConfigError(f"{where} has no [slurm] section")
     empty = [
         k
         for k, v in {
@@ -38,73 +56,155 @@ def require_slurm(cfg: ExperimentConfig) -> SlurmConfig:
     return s
 
 
+def require_slurm(cfg: ExperimentConfig) -> SlurmConfig:
+    return check_slurm(cfg.slurm, str(cfg.path))
+
+
+def load_slurm(path: Path) -> SlurmConfig:
+    """Read just the ``[slurm]`` table of a toml file."""
+    with path.open("rb") as fh:
+        return check_slurm(parse_slurm(tomllib.load(fh)), str(path))
+
+
+def render_array(
+    s: SlurmConfig,
+    *,
+    job_name: str,
+    indices: Sequence[int],
+    workdir: str,
+    log_dir: str,
+    command: str,
+    dependency: str | None = None,
+) -> str:
+    """Render an sbatch array script. ``command`` may use ``$SLURM_ARRAY_TASK_ID``.
+
+    ``workdir`` must be an absolute path on the cluster.
+    """
+    if not indices:
+        raise ValueError("no chunks to submit")
+    if s.max_array_size is not None and max(indices) >= s.max_array_size:
+        raise SlurmConfigError(
+            f"array index {max(indices)} exceeds MaxArraySize={s.max_array_size}; "
+            "raise the chunk size so there are fewer chunks"
+        )
+    if s.max_submit is not None and len(indices) > s.max_submit:
+        raise SlurmConfigError(
+            f"{len(indices)} array tasks exceed the qos submit limit ({s.max_submit}); "
+            "use fewer, larger tasks"
+        )
+    array = ",".join(str(i) for i in indices)
+    lines = [
+        "#!/usr/bin/env bash",
+        f"#SBATCH --job-name={job_name}",
+        f"#SBATCH --array={array}",
+        f"#SBATCH --partition={s.partition}",
+        f"#SBATCH --time={s.time}",
+        f"#SBATCH --mem={s.mem}",
+        f"#SBATCH --cpus-per-task={s.cpus_per_task}",
+        f"#SBATCH --output={log_dir}/slurm-%A_%a.out",
+        *([f"#SBATCH --dependency={dependency}"] if dependency else []),
+        *(f"#SBATCH {x}" for x in s.extra),
+        "set -euo pipefail",
+        "export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1",
+        f"export ODE_ENV_PATH={shlex.quote('slurm:' + s.launcher)}",
+        f"cd {shlex.quote(workdir)}",
+        f"{s.launcher} {command}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def emit_sbatch(
     cfg: ExperimentConfig,
     key: str,
     remote_workdir: str,
     chunks: list[int] | None = None,
 ) -> str:
-    """Render the sbatch script for ``cfg``. ``remote_workdir`` is on the cluster.
+    """Render the sbatch script for a config-driven sweep (``endo sweep``).
 
     ``chunks`` limits the array to specific indices (e.g. to rerun failed tasks).
     """
     s = require_slurm(cfg)
     indices = chunks if chunks is not None else list(range(cfg.n_chunks))
-    if not indices:
-        raise ValueError("no chunks to submit")
-    if s.max_array_size is not None and max(indices) >= s.max_array_size:
-        raise SlurmConfigError(
-            f"array index {max(indices)} exceeds MaxArraySize={s.max_array_size}; "
-            "raise chunk_size so there are fewer chunks"
-        )
-    array = ",".join(str(i) for i in indices)
     results = f"results/{key}"
-    lines = [
-        "#!/usr/bin/env bash",
-        f"#SBATCH --job-name=endo-{cfg.name}-{key[:8]}",
-        f"#SBATCH --array={array}",
-        f"#SBATCH --partition={s.partition}",
-        f"#SBATCH --time={s.time}",
-        f"#SBATCH --mem={s.mem}",
-        f"#SBATCH --cpus-per-task={s.cpus_per_task}",
-        f"#SBATCH --output={results}/slurm-%A_%a.out",
-        *(f"#SBATCH {x}" for x in s.extra),
-        "set -euo pipefail",
-        "export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1",
-        f"export ODE_ENV_PATH={shlex.quote('slurm:' + s.launcher)}",
-        f"cd {shlex.quote(remote_workdir)}",
-        f"mkdir -p {results}",
-        f"{s.launcher} sweep-chunk {shlex.quote(str(cfg.path))}"
+    return render_array(
+        s,
+        job_name=f"endo-{cfg.name}-{key[:8]}",
+        indices=indices,
+        workdir=remote_workdir,
+        log_dir=results,
+        command=f"sweep-chunk {shlex.quote(str(cfg.path))}"
         ' --chunk "$SLURM_ARRAY_TASK_ID"',
-    ]
-    return "\n".join(lines) + "\n"
+    )
+
+
+def remote(host: str, command: str, *, input_text: str | None = None) -> str:
+    """Run ``command`` on ``host`` over ssh (no prompts) and return stdout."""
+    out = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", host, command],
+        input=input_text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        raise RuntimeError(
+            f"ssh {host} failed ({out.returncode}): {command}\n{out.stderr.strip()}"
+        )
+    return out.stdout
+
+
+def sync_up(host: str, repo: Path, remote_dir: str) -> str:
+    """rsync the repo to ``host:remote_dir`` and return its absolute path there."""
+    remote(host, f"mkdir -p {shlex.quote(remote_dir)}")
+    excludes = [f"--exclude={x}" for x in SYNC_EXCLUDES]
+    subprocess.run(
+        ["rsync", "-a", "--delete", *excludes, f"{repo}/", f"{host}:{remote_dir}/"],
+        check=True,
+    )
+    return remote(host, f"cd {shlex.quote(remote_dir)} && pwd").strip()
+
+
+def prepare_env(
+    s: SlurmConfig, workdir: str, extras: Sequence[str] = ("plot",)
+) -> None:
+    """Build the locked venv with ``uv sync --frozen`` inside a short slurm job.
+
+    On ``vel`` the login node mounts home ``noexec``, so uv (and any venv with
+    compiled extensions) only runs on compute nodes, which also have PyPI access.
+    """
+    flags = " ".join(f"--extra {shlex.quote(e)}" for e in extras)
+    inner = (
+        f"cd {shlex.quote(workdir)} && "
+        f"UV_PYTHON_DOWNLOADS=never ~/.local/bin/uv sync --frozen --no-dev {flags} -q"
+    )
+    remote(
+        s.host,
+        f"srun -p {shlex.quote(s.partition)} -n 1 -c 4 --mem=4G -t 00:15:00 "
+        f"-J endo-uv-sync bash -c {shlex.quote(inner)}",
+    )
 
 
 def submit(script: str, host: str, remote_workdir: str) -> str:
-    """Submit ``script`` via ``ssh host sbatch --parsable``. Returns the job id.
-
-    Untested against the real cluster so far.
-    """
+    """Submit ``script`` via ``ssh host sbatch --parsable``. Returns the job id."""
     cmd = f"cd {shlex.quote(remote_workdir)} && sbatch --parsable"
-    out = subprocess.run(
-        ["ssh", host, cmd],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return out.stdout.strip().split(";")[0]
+    return remote(host, cmd, input_text=script).strip().split(";")[0]
 
 
-def sync_back(host: str, remote_workdir: str, key: str, local_root: Path) -> None:
-    """rsync ``results/<key>`` from the cluster's shared storage."""
-    local_root.mkdir(parents=True, exist_ok=True)
+def job_state(host: str, job_id: str) -> dict[str, int]:
+    """Count array tasks by state via sacct, e.g. {"COMPLETED": 120, "RUNNING": 8}."""
+    out = remote(host, f"sacct -X -n -P -j {shlex.quote(job_id)} --format=State")
+    counts: dict[str, int] = {}
+    for line in out.splitlines():
+        state = line.strip().split(" ")[0]
+        if state:
+            counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def sync_back(host: str, remote_path: str, local_dir: Path) -> None:
+    """rsync ``host:remote_path/`` into ``local_dir`` (contents, not the folder)."""
+    local_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [
-            "rsync",
-            "-a",
-            f"{host}:{remote_workdir}/results/{key}",
-            f"{local_root}/",
-        ],
+        ["rsync", "-a", f"{host}:{remote_path.rstrip('/')}/", f"{local_dir}/"],
         check=True,
     )

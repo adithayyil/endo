@@ -86,11 +86,12 @@ slurm specifics, checked on 2026-12-22 (login node `max-velocity`, read-only que
 - one compute node, `max-compute-11`: slurm reports 216 cpus, ~1.6 tb allocatable memory, `gpu:l40s:4`
 - partitions: `short` (4h), `normal` (default, 1 day, default time 2h), `long` (7 days)
 - account `general`, qos `normal` and `short` only, so `long` is probably not usable without asking
+- per-user qos limits: normal 40 submitted jobs (no running cap), short 10 submitted / 2 running, long 3 / 1. array tasks count as jobs, so sweeps use ~24 tasks x 8 cpus on `normal`
 - gpu limits per qos: normal 4, short 2, long 1. gres syntax `--gres=gpu:l40s:1`
 - `DefMemPerCPU = 6144` mb, `SelectTypeParameters = CR_CORE_MEMORY`, `MaxArraySize = 1001`
 - no nix, no apptainer/singularity, no environment modules. `uv` is in `~/.local/bin`, system python 3.12.3
-- home is nfs (`/home/<user>`, 1 tb). no `/scratch`
-- still unchecked: outbound network from the compute node (do zenodo/geo fetches on the login node until known)
+- home is nfs (`/home/<user>`, 1 tb), mounted `noexec` on the login node but exec on the compute node. so uv and venvs only run inside jobs: `endo repro sweep --backend slurm` builds `.venv` with `uv sync --frozen` via `srun`
+- the compute node has outbound network (pypi reachable, checked 2026-12-22). it has an empty root-owned `/scratch` and a 1.9 tb local `/tmp`
 
 ## python idioms
 
@@ -278,7 +279,7 @@ pick one after phase 3 results. decision rule: choose the extension that touches
 5. which extension do I actually care about: hormones, immunity, or space?
 6. uv2nix for everything, or nixpkgs python for the core and uv only for extras? (scaffold: uv2nix for everything works for numpy/scipy/SALib/emcee wheels; libroadrunner not tried yet)
 7. is nix available on `vel`? if not, venv from `uv.lock` or an apptainer image? (answered: no nix and no apptainer, so `uv sync --frozen` into `.venv` on nfs home)
-8. slurm partitions, gres names, time/memory limits, and compute-node network access on `vel`? (answered except network, see compute)
+8. slurm partitions, gres names, time/memory limits, and compute-node network access on `vel`? (answered, see compute)
 9. can GNU Octave run the upstream matlab code to produce reference outputs, or is a matlab licence needed?
 
 ## data-driven side track (optional, parallel)

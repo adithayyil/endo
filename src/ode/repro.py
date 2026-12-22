@@ -20,10 +20,12 @@ All outputs are hypotheses, not clinical predictions.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -217,7 +219,7 @@ def upstream_grid(n: int = 101, rho0: Sequence[float] = (0.01, 0.1, 0.2)) -> Swe
 
 def _sweep_task(
     args: tuple[dict[str, float], list[tuple[float, float, float]], Protocol],
-) -> list[tuple[FloatArray, bool, float, float, FloatArray, bool]]:
+) -> list[Row]:
     base, points, protocol = args
     out: list[tuple[FloatArray, bool, float, float, FloatArray, bool]] = []
     for rho0, lw, lb in points:
@@ -235,29 +237,24 @@ def _chunks[T](items: Sequence[T], size: int) -> Iterable[list[T]]:
         yield list(items[i : i + size])
 
 
-def run_sweep(
-    pset: ParamSet,
-    grid: SweepGrid,
-    protocol: Protocol = SWEEP,
-    workers: int | None = None,
-    chunk: int = 64,
-) -> dict[str, np.ndarray[Any, Any]]:
-    """Run the omega x beta1 x rho0 grid. Arrays: (n_rho0, n_omega, n_beta1, ...)."""
-    base = values_for(pset)
-    pts = [
+Row = tuple[FloatArray, bool, float, float, FloatArray, bool]
+_ROW_FIELDS = ("const_median", "low_ea", "growth", "clearance", "cyc_mean", "success")
+
+
+def sweep_points(grid: SweepGrid) -> list[tuple[float, float, float]]:
+    """(rho0, log10 omega, log10 beta1) in row-major order of the result arrays."""
+    return [
         (r, float(w), float(b))
         for r in grid.rho0
         for w in grid.log10_omega
         for b in grid.log10_beta1
     ]
-    tasks = [(base, c, protocol) for c in _chunks(pts, chunk)]
-    rows: list[tuple[FloatArray, bool, float, float, FloatArray, bool]] = []
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for i, res in enumerate(pool.map(_sweep_task, tasks)):
-            rows.extend(res)
-            if (i + 1) % max(1, len(tasks) // 10) == 0:
-                log.info("sweep %d/%d points", len(rows), len(pts))
+
+
+def _assemble(grid: SweepGrid, rows: Sequence[Row]) -> dict[str, np.ndarray[Any, Any]]:
     shape = (len(grid.rho0), len(grid.log10_omega), len(grid.log10_beta1))
+    if len(rows) != math.prod(shape):
+        raise ValueError(f"expected {math.prod(shape)} rows, got {len(rows)}")
     n_s = len(BASE_STATES)
     return {
         "log10_omega": grid.log10_omega,
@@ -271,6 +268,99 @@ def run_sweep(
         "success": np.array([r[5] for r in rows]).reshape(shape),
         "states": np.array(BASE_STATES),
     }
+
+
+def run_sweep(
+    pset: ParamSet,
+    grid: SweepGrid,
+    protocol: Protocol = SWEEP,
+    workers: int | None = None,
+    chunk: int = 64,
+) -> dict[str, np.ndarray[Any, Any]]:
+    """Run the grid locally. Arrays: (n_rho0, n_omega, n_beta1, ...)."""
+    base = values_for(pset)
+    pts = sweep_points(grid)
+    tasks = [(base, c, protocol) for c in _chunks(pts, chunk)]
+    rows: list[Row] = []
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        for i, res in enumerate(pool.map(_sweep_task, tasks)):
+            rows.extend(res)
+            if (i + 1) % max(1, len(tasks) // 10) == 0:
+                log.info("sweep %d/%d points", len(rows), len(pts))
+    return _assemble(grid, rows)
+
+
+# Chunked form for slurm array tasks: one chunk per task, merged by collect_sweep.
+
+
+def n_sweep_chunks(grid: SweepGrid, chunk_size: int) -> int:
+    return math.ceil(len(sweep_points(grid)) / chunk_size)
+
+
+def sweep_chunk_path(out_dir: Path, idx: int) -> Path:
+    return out_dir / "chunks" / f"chunk-{idx:05d}.npz"
+
+
+def run_sweep_chunk(
+    pset: ParamSet,
+    grid: SweepGrid,
+    idx: int,
+    chunk_size: int,
+    out_dir: Path,
+    protocol: Protocol = SWEEP,
+    workers: int = 1,
+) -> Path:
+    """Compute chunk ``idx`` of the grid and write it atomically. Idempotent.
+
+    ``workers > 1`` spreads the chunk over a local process pool (one slurm task
+    with several cpus).
+    """
+    target = sweep_chunk_path(out_dir, idx)
+    if target.exists():
+        log.info("chunk %d already done: %s", idx, target)
+        return target
+    pts = sweep_points(grid)[idx * chunk_size : (idx + 1) * chunk_size]
+    if not pts:
+        raise IndexError(f"chunk {idx} is past the end of the grid")
+    base = values_for(pset)
+    if workers <= 1:
+        rows = _sweep_task((base, pts, protocol))
+    else:
+        sub = max(1, math.ceil(len(pts) / (4 * workers)))
+        tasks = [(base, c, protocol) for c in _chunks(pts, sub)]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            rows = [r for res in pool.map(_sweep_task, tasks) for r in res]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp.npz")
+    payload: dict[str, Any] = {
+        f: np.array([r[k] for r in rows]) for k, f in enumerate(_ROW_FIELDS)
+    }
+    np.savez(tmp, **payload)
+    tmp.replace(target)
+    return target
+
+
+def missing_sweep_chunks(out_dir: Path, n_chunks: int) -> list[int]:
+    return [i for i in range(n_chunks) if not sweep_chunk_path(out_dir, i).exists()]
+
+
+def collect_sweep(
+    grid: SweepGrid, chunk_size: int, out_dir: Path
+) -> dict[str, np.ndarray[Any, Any]]:
+    n = n_sweep_chunks(grid, chunk_size)
+    missing = missing_sweep_chunks(out_dir, n)
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} chunks missing, first: {missing[:10]}")
+    rows: list[Row] = []
+    for i in range(n):
+        with np.load(sweep_chunk_path(out_dir, i)) as d:
+            cols = [d[f] for f in _ROW_FIELDS]
+            for k in range(len(cols[0])):
+                rows.append(
+                    (cols[0][k], bool(cols[1][k]), float(cols[2][k]),
+                     float(cols[3][k]), cols[4][k], bool(cols[5][k]))
+                )  # fmt: skip
+    return _assemble(grid, rows)
 
 
 # ----------------------------------------------------------------------- hysteresis

@@ -52,6 +52,7 @@ class SlurmConfig:
     launcher: str  # command that runs the `endo` cli on a compute node
     cpus_per_task: int = 1
     max_array_size: int | None = None  # cluster's MaxArraySize, if known
+    max_submit: int | None = None  # qos MaxSubmitJobsPerUser; array tasks count
     extra: tuple[str, ...] = ()  # verbatim extra #SBATCH lines
 
 
@@ -103,7 +104,7 @@ def _str_list(sec: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
     return tuple(cast(list[str], items))
 
 
-def _slurm(raw: Mapping[str, Any]) -> SlurmConfig | None:
+def parse_slurm(raw: Mapping[str, Any]) -> SlurmConfig | None:
     if "slurm" not in raw:
         return None
     sec = _section(raw, "slurm")
@@ -115,6 +116,7 @@ def _slurm(raw: Mapping[str, Any]) -> SlurmConfig | None:
         launcher=_get(sec, "launcher", str, "slurm"),
         cpus_per_task=int(sec.get("cpus_per_task", 1)),
         max_array_size=int(sec["max_array_size"]) if "max_array_size" in sec else None,
+        max_submit=int(sec["max_submit"]) if "max_submit" in sec else None,
         extra=_str_list(sec, "extra", "slurm"),
     )
     return cfg
@@ -144,7 +146,7 @@ def parse_config(raw: Mapping[str, Any], path: Path) -> ExperimentConfig:
         t_end=_get(solver, "t_end", float, "solver"),
         raw=raw,
         path=path,
-        slurm=_slurm(raw),
+        slurm=parse_slurm(raw),
     )
     if cfg.n_samples <= 0 or cfg.chunk_size <= 0:
         raise ConfigError("n_samples and chunk_size must be positive")

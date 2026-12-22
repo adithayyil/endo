@@ -1,0 +1,18 @@
+# slurm settings for the `vel` cluster, used by `endo repro sweep --backend slurm`.
+# Cluster facts (checked 2026-12-22) are in ARCH.md under compute.
+#
+# qos limits per user: normal = 40 submitted jobs, short = 10 submitted / 2 running.
+# Array tasks count as jobs, so use a few multi-cpu tasks rather than many small ones.
+
+[slurm]
+host = "vel"
+partition = "normal" # 1 day limit; `short` (4h) allows only 2 running jobs
+time = "01:00:00"
+mem = "8G"           # per task (8 cpus x ~1 GiB)
+cpus_per_task = 8    # each task runs a process pool of this size
+# no nix on vel: the repo is rsynced and `uv sync --frozen` builds .venv inside a
+# job (home is noexec on the login node, exec on the compute node)
+launcher = ".venv/bin/endo"
+max_array_size = 1001       # vel MaxArraySize
+max_submit = 39             # normal qos MaxSubmitJobsPerUser (40) minus the collect job
+extra = []

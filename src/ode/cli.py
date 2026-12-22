@@ -287,47 +287,189 @@ def repro_timeseries(
     console.print(f"wrote timeseries figures to {out}")
 
 
+def _finish_sweep(
+    data: dict[str, Any], n: int, out: Path, extra: dict[str, Any]
+) -> None:
+    import numpy as np
+
+    from ode import plots
+
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out / f"sweep_n{n}.npz", **data)
+    plots.sweep_heatmaps(data, out / f"sweep_n{n}.png")
+    plots.rho0_effect(data, out / f"sweep_n{n}_rho0.png")
+    rho0 = [float(r) for r in data["rho0"]]
+    frac = 1.0 - data["low_ea"].reshape(len(rho0), -1).mean(axis=1)
+    _repro_manifest(
+        out,
+        f"sweep_n{n}",
+        {
+            "grid": {"n": n, "rho0": rho0},
+            "n_points": int(data["low_ea"].size),
+            "all_success": bool(data["success"].all()),
+            "disease_fraction": dict(zip(map(str, rho0), frac.tolist(), strict=True)),
+            **extra,
+        },
+    )
+    for r, f in zip(rho0, frac, strict=True):
+        console.print(f"rho0={r:g}: disease in {f:.1%} of grid")
+    console.print(f"{data['low_ea'].size} points -> {out}")
+
+
+NOpt = Annotated[int, typer.Option(help="grid points per axis (upstream: 101)")]
+ChunkOpt = Annotated[int, typer.Option(help="grid points per slurm array task")]
+
+
 @repro_app.command("sweep")
 def repro_sweep(
-    n: Annotated[int, typer.Option(help="grid points per axis (upstream: 101)")] = 101,
-    workers: Annotated[int | None, typer.Option()] = None,
+    n: NOpt = 101,
+    backend: Annotated[str, typer.Option(help="local or slurm")] = "local",
+    workers: Annotated[int | None, typer.Option(help="local workers")] = None,
+    tasks: Annotated[
+        int, typer.Option(help="slurm array tasks (each uses cpus_per_task cpus)")
+    ] = 24,
+    slurm_config: Annotated[
+        Path, typer.Option(exists=True, dir_okay=False, help="toml with [slurm]")
+    ] = Path("configs/vel.toml"),
+    remote_dir: Annotated[
+        str, typer.Option(help="repo dir on the cluster, relative to home")
+    ] = "endo",
+    wait: Annotated[bool, typer.Option(help="wait, then rsync results back")] = True,
     out: OutOpt = DEFAULT_REPRO,
     params: ParamsOpt = DEFAULT_PARAMS,
 ) -> None:
     """omega x beta1 heatmaps for rho0 in {0.01, 0.1, 0.2}."""
     import time
 
-    import numpy as np
+    from ode import repro
 
-    from ode import plots, repro
-
-    pset = params_mod.load(params)
     grid = repro.upstream_grid(n=n)
-    t0 = time.perf_counter()
-    data = repro.run_sweep(pset, grid, workers=workers)
-    elapsed = time.perf_counter() - t0
-    out.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = dict(data)
-    np.savez_compressed(out / f"sweep_n{n}.npz", **payload)
-    plots.sweep_heatmaps(data, out / f"sweep_n{n}.png")
-    plots.rho0_effect(data, out / f"sweep_n{n}_rho0.png")
-    frac = 1.0 - data["low_ea"].reshape(len(grid.rho0), -1).mean(axis=1)
-    _repro_manifest(
+    if backend == "local":
+        t0 = time.perf_counter()
+        data = repro.run_sweep(params_mod.load(params), grid, workers=workers)
+        elapsed = round(time.perf_counter() - t0, 1)
+        _finish_sweep(dict(data), n, out, {"backend": "local", "seconds": elapsed})
+        return
+    if backend != "slurm":
+        raise typer.BadParameter("backend must be local or slurm")
+    if out.is_absolute():
+        raise typer.BadParameter("--out must be relative to the repo for slurm")
+    from ode.backends import slurm
+
+    s = slurm.load_slurm(slurm_config)
+    console.print(f"syncing repo to {s.host}:~/{remote_dir}")
+    workdir = slurm.sync_up(s.host, Path.cwd(), remote_dir)
+    console.print("building locked venv on a compute node (uv sync --frozen)")
+    slurm.prepare_env(s, workdir)
+    run_dir = out / f"sweep_n{n}"
+    logs = f"{run_dir}/logs"
+    slurm.remote(s.host, f"mkdir -p {workdir}/{logs}")
+    import math
+
+    chunk_size = math.ceil(len(repro.sweep_points(grid)) / tasks)
+    n_chunks = repro.n_sweep_chunks(grid, chunk_size)
+    common = f"--n {n} --chunk-size {chunk_size} --out {out} --params {params}"
+    array = slurm.render_array(
+        s,
+        job_name=f"endo-sweep-n{n}",
+        indices=list(range(n_chunks)),
+        workdir=workdir,
+        log_dir=logs,
+        command=f'repro sweep-chunk {common} --index "$SLURM_ARRAY_TASK_ID"',
+    )
+    job = slurm.submit(array, s.host, workdir)
+    collect = slurm.render_array(
+        s,
+        job_name=f"endo-collect-n{n}",
+        indices=[0],
+        workdir=workdir,
+        log_dir=logs,
+        command=f"repro collect {common}",
+        dependency=f"afterok:{job}",
+    )
+    collect_job = slurm.submit(collect, s.host, workdir)
+    console.print(
+        f"submitted array {job} ({n_chunks} tasks x {chunk_size} points, "
+        f"{s.cpus_per_task} cpus each) "
+        f"and collect {collect_job}"
+    )
+    if not wait:
+        console.print(f"fetch later: rsync -a {s.host}:{workdir}/{out}/ {out}/")
+        return
+    t0 = time.monotonic()
+    while True:
+        states = slurm.job_state(s.host, job)
+        final = slurm.job_state(s.host, collect_job)
+        done = states.get("COMPLETED", 0)
+        bad = {k: v for k, v in states.items() if k.split()[0] in _FAILED}
+        console.print(f"[{time.monotonic() - t0:5.0f}s] tasks {states} collect {final}")
+        if bad or any(k in _FAILED for k in final):
+            err.print(f"[red]slurm job failed: {bad or final}; logs in {logs}[/]")
+            raise typer.Exit(code=1)
+        if final.get("COMPLETED") and done == n_chunks:
+            break
+        time.sleep(15)
+    slurm.sync_back(s.host, f"{workdir}/{out}", out)
+    console.print(f"results synced to {out} ({time.monotonic() - t0:.0f}s wall)")
+
+
+_FAILED = frozenset(
+    {"FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL"}
+)
+
+
+@repro_app.command("sweep-chunk", hidden=True)
+def repro_sweep_chunk(
+    index: Annotated[int, typer.Option()],
+    n: NOpt = 101,
+    chunk_size: ChunkOpt = 200,
+    out: OutOpt = DEFAULT_REPRO,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Compute one chunk of the sweep (run by slurm array tasks)."""
+    import os
+
+    from ode import repro
+
+    grid = repro.upstream_grid(n=n)
+    workers = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+    path = repro.run_sweep_chunk(
+        params_mod.load(params),
+        grid,
+        index,
+        chunk_size,
+        out / f"sweep_n{n}",
+        workers=workers,
+    )
+    console.print(f"wrote {path}")
+
+
+@repro_app.command("collect")
+def repro_collect(
+    n: NOpt = 101,
+    chunk_size: ChunkOpt = 200,
+    out: OutOpt = DEFAULT_REPRO,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Merge sweep chunks, then write the npz, figures and manifest."""
+    import os
+
+    from ode import repro
+
+    _ = params
+    grid = repro.upstream_grid(n=n)
+    data = repro.collect_sweep(grid, chunk_size, out / f"sweep_n{n}")
+    _finish_sweep(
+        dict(data),
+        n,
         out,
-        f"sweep_n{n}",
         {
-            "grid": {"n": n, "rho0": list(grid.rho0)},
-            "n_points": int(data["low_ea"].size),
-            "all_success": bool(data["success"].all()),
-            "disease_fraction": dict(
-                zip(map(str, grid.rho0), frac.tolist(), strict=True)
-            ),
-            "seconds": round(elapsed, 1),
+            "backend": os.environ.get("ODE_ENV_PATH", "unknown"),
+            "chunk_size": chunk_size,
+            "n_chunks": repro.n_sweep_chunks(grid, chunk_size),
+            "slurm_job": os.environ.get("SLURM_JOB_ID"),
         },
     )
-    for r, f in zip(grid.rho0, frac, strict=True):
-        console.print(f"rho0={r:g}: disease in {f:.1%} of grid")
-    console.print(f"{data['low_ea'].size} points in {elapsed:.0f}s -> {out}")
 
 
 @repro_app.command("hysteresis")
