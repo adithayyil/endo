@@ -272,8 +272,8 @@ pick one after phase 3 results. decision rule: choose the extension that touches
 
 ## open questions
 
-1. what data did the authors fit to, if any, and is it public?
-2. does the figshare supplement contain every parameter, including initial conditions? (upstream `matlab_code/default_parameters.m` is the first place to check)
+1. what data did the authors fit to, if any, and is it public? (answered: none. only the shedding curve is fitted, to menstrual volume data; the paper defers parameter estimation to future work. phase 3 identifiability is therefore a synthetic-data recovery study, `endo ident profile`)
+2. does the figshare supplement contain every parameter, including initial conditions? (answered: yes, Tables S1 and S2, but no ranges. Table S1 is stale for muK and thetaK versus its own section S2.3 and the code; CKA is unresolved and does not change any result)
 3. which output metric defines "disease onset" exactly, and what threshold?
 4. are bifurcation diagrams reproducible without AUTO-07p?
 5. which extension do I actually care about: hormones, immunity, or space?

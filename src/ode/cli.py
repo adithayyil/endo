@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -36,6 +37,10 @@ batch_app = typer.Typer(
     help="Evaluate design matrices (used by slurm tasks).", hidden=True
 )
 app.add_typer(batch_app, name="batch")
+ident_app = typer.Typer(
+    help="Identifiability: profile likelihood on synthetic data.", no_args_is_help=True
+)
+app.add_typer(ident_app, name="ident")
 
 console = Console()
 err = Console(stderr=True)
@@ -150,13 +155,6 @@ def collect(
     payload: dict[str, Any] = dict(merged)
     np.savez(out, **payload)
     console.print(f"wrote {out}")
-
-
-@app.command()
-def ident(config: ConfigArg) -> None:
-    """Identifiability: profile likelihood and Bayesian fit."""
-    _ = config
-    _todo("ident", "phase 3")
 
 
 @app.command()
@@ -319,6 +317,28 @@ def _finish_sweep(
 
 
 NOpt = Annotated[int, typer.Option(help="grid points per axis (upstream: 101)")]
+SetOpt = Annotated[
+    list[str] | None,
+    typer.Option("--set", help="override a parameter, NAME=VALUE (repeatable)"),
+]
+
+
+def _parse_sets(sets: list[str] | None, pset: params_mod.ParamSet) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for item in sets or []:
+        name, sep, raw = item.partition("=")
+        if not sep or name not in pset:
+            raise typer.BadParameter(
+                f"--set expects NAME=VALUE with a known NAME: {item}"
+            )
+        out[name] = float(raw)
+    return out
+
+
+def _set_flags(sets: list[str] | None) -> str:
+    return " ".join(f"--set {s}" for s in sets or [])
+
+
 ChunkOpt = Annotated[int, typer.Option(help="grid points per slurm array task")]
 
 
@@ -339,6 +359,7 @@ def repro_sweep(
     wait: Annotated[bool, typer.Option(help="wait, then rsync results back")] = True,
     out: OutOpt = DEFAULT_REPRO,
     params: ParamsOpt = DEFAULT_PARAMS,
+    sets: SetOpt = None,
 ) -> None:
     """omega x beta1 heatmaps for rho0 in {0.01, 0.1, 0.2}."""
     import time
@@ -348,9 +369,16 @@ def repro_sweep(
     grid = repro.upstream_grid(n=n)
     if backend == "local":
         t0 = time.perf_counter()
-        data = repro.run_sweep(params_mod.load(params), grid, workers=workers)
+        pset = params_mod.load(params)
+        ov = _parse_sets(sets, pset)
+        data = repro.run_sweep(pset, grid, workers=workers, overrides=ov)
         elapsed = round(time.perf_counter() - t0, 1)
-        _finish_sweep(dict(data), n, out, {"backend": "local", "seconds": elapsed})
+        _finish_sweep(
+            dict(data),
+            n,
+            out,
+            {"backend": "local", "seconds": elapsed, "overrides": ov},
+        )
         return
     if backend != "slurm":
         raise typer.BadParameter("backend must be local or slurm")
@@ -361,7 +389,11 @@ def repro_sweep(
     s, workdir = _slurm_prepare(slurm_config, remote_dir)
     chunk_size = math.ceil(len(repro.sweep_points(grid)) / tasks)
     n_chunks = repro.n_sweep_chunks(grid, chunk_size)
-    common = f"--n {n} --chunk-size {chunk_size} --out {out} --params {params}"
+    _parse_sets(sets, params_mod.load(params))  # validate before submitting
+    common = (
+        f"--n {n} --chunk-size {chunk_size} --out {out} --params {params} "
+        f"{_set_flags(sets)}"
+    )
     _slurm_run(
         s,
         workdir,
@@ -386,6 +418,7 @@ def repro_sweep_chunk(
     chunk_size: ChunkOpt = 200,
     out: OutOpt = DEFAULT_REPRO,
     params: ParamsOpt = DEFAULT_PARAMS,
+    sets: SetOpt = None,
 ) -> None:
     """Compute one chunk of the sweep (run by slurm array tasks)."""
     import os
@@ -394,13 +427,15 @@ def repro_sweep_chunk(
 
     grid = repro.upstream_grid(n=n)
     workers = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+    pset = params_mod.load(params)
     path = repro.run_sweep_chunk(
-        params_mod.load(params),
+        pset,
         grid,
         index,
         chunk_size,
         out / f"sweep_n{n}",
         workers=workers,
+        overrides=_parse_sets(sets, pset),
     )
     console.print(f"wrote {path}")
 
@@ -411,15 +446,15 @@ def repro_collect(
     chunk_size: ChunkOpt = 200,
     out: OutOpt = DEFAULT_REPRO,
     params: ParamsOpt = DEFAULT_PARAMS,
+    sets: SetOpt = None,
 ) -> None:
     """Merge sweep chunks, then write the npz, figures and manifest."""
-    import os
-
     from ode import repro
 
-    _ = params
+    pset = params_mod.load(params)
+    ov = _parse_sets(sets, pset)
     grid = repro.upstream_grid(n=n)
-    data = repro.collect_sweep(grid, chunk_size, out / f"sweep_n{n}")
+    data = repro.collect_sweep(pset, grid, chunk_size, out / f"sweep_n{n}", ov)
     _finish_sweep(
         dict(data),
         n,
@@ -429,6 +464,7 @@ def repro_collect(
             "chunk_size": chunk_size,
             "n_chunks": repro.n_sweep_chunks(grid, chunk_size),
             "slurm_job": os.environ.get("SLURM_JOB_ID"),
+            "overrides": ov,
         },
     )
 
@@ -755,3 +791,173 @@ def sens_sobol(
             f"{o}: "
             + ", ".join(f"{n} ST={st:.2f} S1={s1:.2f}" for n, st, s1 in top[:6])
         )
+
+
+# -------------------------------------------------------------------------- ident
+
+IdentCfgOpt = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
+ScenarioOpt = Annotated[str, typer.Option(help="scenario name in the ident config")]
+DEFAULT_IDENT = Path("results/ident")
+
+
+def _ident_problem(config: Path, scenario: str, params: Path) -> tuple[Any, Any, Any]:
+    import tomllib
+
+    import numpy as np
+
+    from ode import identifiability as idf
+    from ode import repro
+    from ode import sensitivity as sa
+
+    raw = tomllib.loads(config.read_text())
+    c = raw["ident"]
+    sc = c["scenarios"][scenario]
+    pset = params_mod.load(params)
+    fs = sa.factors(pset, sa.load_config(Path(c["sens_config"])), c["params"])
+    obs = idf.Observation(
+        states=tuple(sc["states"]), times=tuple(sc["times"]), sigma=float(c["sigma"])
+    )
+    base = repro.values_for(pset)
+    truth = np.array([math.log10(base[f.name]) for f in fs])
+    data = idf.simulate(base, obs)
+    prob = idf.Problem(
+        names=tuple(f.name for f in fs),
+        lo=np.array([math.log10(f.lo) for f in fs]),
+        hi=np.array([math.log10(f.hi) for f in fs]),
+        base=base,
+        obs=obs,
+        data=data,
+    )
+    return prob, truth, raw
+
+
+@ident_app.command("profile")
+def ident_profile(
+    scenario: ScenarioOpt = "immune",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    backend: BackendOpt = "slurm",
+    workers: Annotated[int | None, typer.Option()] = None,
+    slurm_config: SlurmCfgOpt = Path("configs/vel.toml"),
+    remote_dir: RemoteOpt = "endo",
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Profile every parameter (one slurm task each), then classify and plot."""
+    prob, _, _ = _ident_problem(config, scenario, params)
+    run = out / scenario
+    common = f"--scenario {scenario} --config {config} --out {out} --params {params}"
+    if backend == "local":
+        for j in range(len(prob.names)):
+            ident_profile_one(
+                j, scenario, config, out, params, workers or os.cpu_count()
+            )
+        ident_collect(scenario, config, out, params)
+        return
+    if backend != "slurm":
+        raise typer.BadParameter("backend must be local or slurm")
+    from ode.backends import slurm
+
+    s, workdir = _slurm_prepare(slurm_config, remote_dir)
+    _slurm_run(
+        s,
+        workdir,
+        name=f"ident-{scenario}",
+        n_tasks=len(prob.names),
+        chunk_command=f'ident profile-one {common} --index "$SLURM_ARRAY_TASK_ID"',
+        collect_command=f"ident collect {common}",
+        log_dir=f"{run}/logs",
+    )
+    slurm.sync_back(s.host, f"{workdir}/{run}", run)
+    summary = (run / "ident.json").read_text()
+    import json
+
+    for name, r in json.loads(summary)["parameters"].items():
+        console.print(
+            f"{name:7s} {r['class']:20s} 95% CI x{r['ci_fold']:.3g} "
+            f"(log10 {r['ci'][0]:.2f}..{r['ci'][1]:.2f}, truth {r['truth']:.2f})"
+        )
+
+
+@ident_app.command("profile-one", hidden=True)
+def ident_profile_one(
+    index: Annotated[int, typer.Option()],
+    scenario: ScenarioOpt = "immune",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    workers: Annotated[int | None, typer.Option()] = None,
+) -> None:
+    """Profile parameter ``index`` (run by slurm array tasks)."""
+    import numpy as np
+
+    from ode import identifiability as idf
+
+    prob, truth, raw = _ident_problem(config, scenario, params)
+    n_workers = workers or int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+    pts = idf.profile(prob, index, truth, int(raw["ident"]["n_points"]), n_workers)
+    run = out / scenario
+    run.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        run / f"profile-{prob.names[index]}.npz",
+        x=np.array([p.x for p in pts]),
+        nll=np.array([p.nll for p in pts]),
+        theta=np.array([p.theta for p in pts]),
+        nfev=np.array([p.nfev for p in pts]),
+        names=np.array(prob.names),
+    )
+    console.print(f"profiled {prob.names[index]}: {len(pts)} points")
+
+
+@ident_app.command("collect", hidden=True)
+def ident_collect(
+    scenario: ScenarioOpt = "immune",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Classify each profile, write ident.json, the figure and the manifest."""
+    import json
+
+    import numpy as np
+
+    from ode import identifiability as idf
+    from ode import plots
+
+    prob, truth, raw = _ident_problem(config, scenario, params)
+    run = out / scenario
+    profiles: dict[str, list[Any]] = {}
+    table: dict[str, Any] = {}
+    for j, name in enumerate(prob.names):
+        with np.load(run / f"profile-{name}.npz") as d:
+            pts = [
+                idf.ProfilePoint(float(x), float(v), t, int(n))
+                for x, v, t, n in zip(
+                    d["x"], d["nll"], d["theta"], d["nfev"], strict=True
+                )
+            ]
+        profiles[name] = pts
+        ci = idf.confidence_interval(pts)
+        table[name] = {
+            "class": idf.classify(pts, float(truth[j])),
+            "truth": float(truth[j]),
+            "ci": list(ci),
+            "ci_fold": idf.fold_width(ci),
+            "bounds": [float(prob.lo[j]), float(prob.hi[j])],
+            "max_nfev": int(max(p.nfev for p in pts)),
+            "spikes": idf.spikes(pts),
+        }
+    plots.profiles(profiles, truth, prob, run / "profiles.png", scenario)
+    (run / "ident.json").write_text(
+        json.dumps({"scenario": scenario, "parameters": table}, indent=2) + "\n"
+    )
+    _sens_manifest(
+        run,
+        "ident",
+        {
+            "config": raw,
+            "scenario": scenario,
+            "threshold": idf.THRESHOLD,
+            "fit_solver": idf.FIT_SOLVER.as_dict(),
+            "slurm_job": os.environ.get("SLURM_JOB_ID"),
+        },
+    )

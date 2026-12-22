@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -228,4 +229,42 @@ def marginal_disease(
     ax.set_ylim(0, 1)
     ax.legend(fontsize=7, ncol=2)
     ax.set_title("disease probability, other factors marginalised")
+    return _save(fig, path)
+
+
+def profiles(
+    profs: Mapping[str, Sequence[Any]], truth: Any, prob: Any, path: Path, title: str
+) -> Path:
+    """Profile likelihoods: delta nll vs log10 value, with the 95% threshold."""
+    from ode.identifiability import THRESHOLD
+
+    n = len(profs)
+    cols = min(3, n)
+    rows = math.ceil(n / cols)
+    fig, axes = plt.subplots(
+        rows,
+        cols,
+        figsize=(4.0 * cols, 3.0 * rows),
+        squeeze=False,
+        layout="constrained",
+    )
+    for k, (name, pts) in enumerate(profs.items()):
+        ax = axes[k // cols, k % cols]
+        xs = np.array([p.x for p in pts])
+        d = np.array([p.nll for p in pts])
+        d = d - d.min()
+        ax.plot(xs, np.minimum(d, 50), "-o", ms=3, color=_COLORS[0])
+        ax.axhline(THRESHOLD, color=_COLORS[1], ls="--", lw=1)
+        ax.axvline(truth[k], color="#555555", ls=":", lw=1)
+        ax.set_xlim(prob.lo[k], prob.hi[k])
+        ax.set_ylim(0, max(5.0, min(float(d.max()), 50.0)) * 1.05)
+        ax.set_title(name)
+        ax.set_xlabel(f"log10 {name}")
+    for k in range(n, rows * cols):
+        axes[k // cols, k % cols].axis("off")
+    for r in range(rows):
+        axes[r, 0].set_ylabel("delta nll")
+    fig.suptitle(
+        f"profile likelihood ({title}); dashed = 95% threshold, dotted = truth"
+    )
     return _save(fig, path)

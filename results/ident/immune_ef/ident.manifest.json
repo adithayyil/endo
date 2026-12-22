@@ -1,0 +1,79 @@
+{
+  "config": {
+    "ident": {
+      "n_points": 15,
+      "params": [
+        "omega",
+        "beta1",
+        "rho0",
+        "MC",
+        "KC",
+        "etaE",
+        "etaK",
+        "deltaE",
+        "gamma"
+      ],
+      "scenarios": {
+        "immune": {
+          "states": [
+            "M0",
+            "M1",
+            "M2",
+            "K0",
+            "KA"
+          ],
+          "times": [
+            310.0,
+            317.0,
+            324.0,
+            331.0
+          ]
+        },
+        "immune_ef": {
+          "states": [
+            "M0",
+            "M1",
+            "M2",
+            "K0",
+            "KA",
+            "EF"
+          ],
+          "times": [
+            310.0,
+            317.0,
+            324.0,
+            331.0
+          ]
+        }
+      },
+      "sens_config": "configs/sens.toml",
+      "sigma": 0.2
+    }
+  },
+  "env_path": "unknown",
+  "fit_solver": {
+    "atol": 1e-08,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-09
+  },
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "0ec4576186bb0e5375b4d7f90408ea91a4cead3a",
+  "result": "ident",
+  "scenario": "immune_ef",
+  "slurm_job": null,
+  "solver": {
+    "atol": 1e-06,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-06
+  },
+  "threshold": 1.92,
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

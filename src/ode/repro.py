@@ -19,6 +19,7 @@ All outputs are hypotheses, not clinical predictions.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from blake3 import blake3
 
 from ode.params import ParamSet
 from ode.rhs import CompiledRhs, FloatArray, compile_rhs
@@ -276,9 +278,10 @@ def run_sweep(
     protocol: Protocol = SWEEP,
     workers: int | None = None,
     chunk: int = 64,
+    overrides: Mapping[str, float] | None = None,
 ) -> dict[str, np.ndarray[Any, Any]]:
     """Run the grid locally. Arrays: (n_rho0, n_omega, n_beta1, ...)."""
-    base = values_for(pset)
+    base = values_for(pset, overrides)
     pts = sweep_points(grid)
     tasks = [(base, c, protocol) for c in _chunks(pts, chunk)]
     rows: list[Row] = []
@@ -297,8 +300,27 @@ def n_sweep_chunks(grid: SweepGrid, chunk_size: int) -> int:
     return math.ceil(len(sweep_points(grid)) / chunk_size)
 
 
-def sweep_chunk_path(out_dir: Path, idx: int) -> Path:
-    return out_dir / "chunks" / f"chunk-{idx:05d}.npz"
+def sweep_key(
+    pset: ParamSet,
+    grid: SweepGrid,
+    chunk_size: int,
+    overrides: Mapping[str, float] | None = None,
+) -> str:
+    """Hash of everything that determines a chunk's numbers, so stale chunks of a
+    different grid, chunking, parameter file or override set are never reused."""
+    payload = {
+        "omega": grid.log10_omega.tolist(),
+        "beta1": grid.log10_beta1.tolist(),
+        "rho0": list(grid.rho0),
+        "chunk_size": chunk_size,
+        "values": dict(sorted(values_for(pset, overrides).items())),
+        "protocol": repr(SWEEP),
+    }
+    return blake3(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def sweep_chunk_path(out_dir: Path, key: str, idx: int) -> Path:
+    return out_dir / "chunks" / key / f"chunk-{idx:05d}.npz"
 
 
 def run_sweep_chunk(
@@ -309,20 +331,25 @@ def run_sweep_chunk(
     out_dir: Path,
     protocol: Protocol = SWEEP,
     workers: int = 1,
+    overrides: Mapping[str, float] | None = None,
 ) -> Path:
     """Compute chunk ``idx`` of the grid and write it atomically. Idempotent.
+
+    Chunks live under a :func:`sweep_key` subdirectory.
 
     ``workers > 1`` spreads the chunk over a local process pool (one slurm task
     with several cpus).
     """
-    target = sweep_chunk_path(out_dir, idx)
+    target = sweep_chunk_path(
+        out_dir, sweep_key(pset, grid, chunk_size, overrides), idx
+    )
     if target.exists():
         log.info("chunk %d already done: %s", idx, target)
         return target
     pts = sweep_points(grid)[idx * chunk_size : (idx + 1) * chunk_size]
     if not pts:
         raise IndexError(f"chunk {idx} is past the end of the grid")
-    base = values_for(pset)
+    base = values_for(pset, overrides)
     if workers <= 1:
         rows = _sweep_task((base, pts, protocol))
     else:
@@ -340,20 +367,27 @@ def run_sweep_chunk(
     return target
 
 
-def missing_sweep_chunks(out_dir: Path, n_chunks: int) -> list[int]:
-    return [i for i in range(n_chunks) if not sweep_chunk_path(out_dir, i).exists()]
+def missing_sweep_chunks(out_dir: Path, key: str, n_chunks: int) -> list[int]:
+    return [
+        i for i in range(n_chunks) if not sweep_chunk_path(out_dir, key, i).exists()
+    ]
 
 
 def collect_sweep(
-    grid: SweepGrid, chunk_size: int, out_dir: Path
+    pset: ParamSet,
+    grid: SweepGrid,
+    chunk_size: int,
+    out_dir: Path,
+    overrides: Mapping[str, float] | None = None,
 ) -> dict[str, np.ndarray[Any, Any]]:
     n = n_sweep_chunks(grid, chunk_size)
-    missing = missing_sweep_chunks(out_dir, n)
+    key = sweep_key(pset, grid, chunk_size, overrides)
+    missing = missing_sweep_chunks(out_dir, key, n)
     if missing:
         raise FileNotFoundError(f"{len(missing)} chunks missing, first: {missing[:10]}")
     rows: list[Row] = []
     for i in range(n):
-        with np.load(sweep_chunk_path(out_dir, i)) as d:
+        with np.load(sweep_chunk_path(out_dir, key, i)) as d:
             cols = [d[f] for f in _ROW_FIELDS]
             for k in range(len(cols[0])):
                 rows.append(
@@ -443,3 +477,12 @@ def hysteresis_width(
 
 def with_solver(protocol: Protocol, solver: SolverConfig) -> Protocol:
     return replace(protocol, solver=solver)
+
+
+def model(cyclic: bool) -> CompiledRhs:
+    """The compiled constant (``False``) or cyclic (``True``) influx model, cached."""
+    return _model(cyclic)
+
+
+def as_state(vec: FloatArray) -> dict[str, float]:
+    return _as_state(vec)

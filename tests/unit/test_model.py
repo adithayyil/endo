@@ -118,8 +118,10 @@ def test_chunked_sweep_matches_local(tmp_path: Path) -> None:
     assert n_chunks == 3
     for i in reversed(range(n_chunks)):  # order must not matter
         repro.run_sweep_chunk(PSET, grid, i, 3, tmp_path, workers=2 if i else 1)
-    assert repro.missing_sweep_chunks(tmp_path, n_chunks) == []
-    merged = repro.collect_sweep(grid, 3, tmp_path)
+    key = repro.sweep_key(PSET, grid, 3)
+    assert repro.missing_sweep_chunks(tmp_path, key, n_chunks) == []
+    assert repro.sweep_key(PSET, grid, 3, {"CKA": 1e6}) != key
+    merged = repro.collect_sweep(PSET, grid, 3, tmp_path)
     local = repro.run_sweep(PSET, grid, workers=2)
     for k in ("low_ea", "const_median", "cyc_mean", "success"):
         np.testing.assert_array_equal(merged[k], local[k])
