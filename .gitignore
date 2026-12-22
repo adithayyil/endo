@@ -17,8 +17,7 @@ dist/
 data/upstream
 
 # results: cache is local, manifests are tracked
-results/*
+results/**
+!results/**/
 !results/.gitkeep
-!results/*/
-results/*/*
-!results/*/*manifest.json
+!results/**/*manifest.json

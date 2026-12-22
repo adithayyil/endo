@@ -123,3 +123,13 @@ def test_chunked_sweep_matches_local(tmp_path: Path) -> None:
     local = repro.run_sweep(PSET, grid, workers=2)
     for k in ("low_ea", "const_median", "cyc_mean", "success"):
         np.testing.assert_array_equal(merged[k], local[k])
+
+
+def test_batch_chunks_keyed_by_design(tmp_path: Path) -> None:
+    from ode import batch
+
+    d = tmp_path / "design.npz"
+    batch.write_design(d, ["omega"], np.array([[1e-5]]), V)
+    first = batch.chunk_path(d, 0)
+    batch.write_design(d, ["omega"], np.array([[2e-5]]), V)
+    assert batch.chunk_path(d, 0) != first

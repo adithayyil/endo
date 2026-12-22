@@ -170,3 +170,62 @@ def hysteresis(
         ax.set_title(label)
         ax.legend(fontsize=8)
     return _save(fig, path)
+
+
+def morris(fs: Sequence[Any], res: Mapping[str, Mapping[str, Any]], path: Path) -> Path:
+    """mu* (overall influence) vs sigma (nonlinearity), one panel per output."""
+    names = [f.name for f in fs]
+    fig, axes = plt.subplots(
+        1, len(res), figsize=(5.2 * len(res), 4.4), squeeze=False, layout="constrained"
+    )
+    for ax, (out, r) in zip(axes[0], res.items(), strict=True):
+        mu, sg = r["mu_star"], r["sigma"]
+        ax.scatter(mu, sg, s=14, color=_COLORS[0])
+        top = set(np.argsort(-mu)[:8].tolist())
+        for i, n in enumerate(names):
+            if i in top:
+                ax.annotate(n, (mu[i], sg[i]), fontsize=8, xytext=(3, 3),
+                            textcoords="offset points")  # fmt: skip
+        ax.set_xlabel("mu* (mean |elementary effect|)")
+        ax.set_ylabel("sigma")
+        ax.set_title(out)
+    fig.suptitle("Morris screen (inputs in log10 units where log-uniform)")
+    return _save(fig, path)
+
+
+def sobol(fs: Sequence[Any], res: Mapping[str, Mapping[str, Any]], path: Path) -> Path:
+    names = [f.name for f in fs]
+    x = np.arange(len(names))
+    fig, axes = plt.subplots(
+        1, len(res), figsize=(5.2 * len(res), 4.0), squeeze=False, layout="constrained"
+    )
+    for ax, (out, r) in zip(axes[0], res.items(), strict=True):
+        w = 0.4
+        ax.bar(x - w / 2, r["S1"], w, yerr=r["S1_conf"], color=_COLORS[0], label="S1")
+        ax.bar(x + w / 2, r["ST"], w, yerr=r["ST_conf"], color=_COLORS[1], label="ST")
+        ax.set_xticks(x, names, rotation=60, ha="right", fontsize=8)
+        ax.set_ylim(0, 1.05)
+        ax.set_title(out)
+        ax.legend(fontsize=8)
+    fig.suptitle("Sobol indices: S1 = alone, ST = including interactions")
+    return _save(fig, path)
+
+
+def marginal_disease(
+    fs: Sequence[Any], U: Any, disease: Any, path: Path, bins: int = 10
+) -> Path:
+    """P(disease) across each factor's range, averaging over all other factors."""
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), layout="constrained")
+    for j, f in enumerate(fs):
+        u = U[:, j]
+        edges = np.quantile(u, np.linspace(0, 1, bins + 1))
+        idx = np.clip(np.searchsorted(edges, u, side="right") - 1, 0, bins - 1)
+        p = np.array([disease[idx == b].mean() for b in range(bins)])
+        lw = 2.4 if f.name in ("omega", "beta1", "rho0") else 0.9
+        ax.plot((np.arange(bins) + 0.5) / bins, p, lw=lw, label=f.name)
+    ax.set_xlabel("position within the factor's range (quantile)")
+    ax.set_ylabel("P(disease)")
+    ax.set_ylim(0, 1)
+    ax.legend(fontsize=7, ncol=2)
+    ax.set_title("disease probability, other factors marginalised")
+    return _save(fig, path)

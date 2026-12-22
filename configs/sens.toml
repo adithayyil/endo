@@ -1,0 +1,28 @@
+# Global sensitivity analysis (phase 3): Morris screen, then Sobol on the survivors.
+#
+# Bounds rule (an analysis convention, not sourced; recorded in every manifest):
+# parameters with a sourced range in data/params/base.toml use it; every other varied
+# parameter is log-uniform in [value / f, value * f], with f chosen by its SI basis.
+
+[sens]
+seed = 20261222
+outputs = ["margin", "log10_ea_cyc", "disease"]
+# Shedding is fixed: its shape is fitted to menstrual data (SI S2.1), and the constant
+# surrogate muE is defined as the cyclic average, so varying it alone is inconsistent.
+exclude = ["muE"]
+unit_interval = ["gamma"]
+
+[sens.fold]
+data = 2.0    # measured (human, in vitro, animal)
+derived = 3.0 # steady-state estimates from data
+model = 10.0  # borrowed from cancer / viral models
+guess = 10.0  # the authors' guesses
+
+[morris]
+trajectories = 40
+levels = 4
+
+[sobol]
+n = 2048
+top = 8
+always = ["omega", "beta1", "rho0"]

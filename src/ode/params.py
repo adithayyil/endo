@@ -16,7 +16,14 @@ from types import MappingProxyType
 from typing import Any
 
 REQUIRED_KEYS = ("value", "lo", "hi", "source", "borrowed", "todo")
-OPTIONAL_KEYS = ("units", "description", "note")
+OPTIONAL_KEYS = ("units", "description", "note", "basis")
+# Where a value comes from, per the "Source and type" column of SI Table S1:
+#   data     measured (human, in vitro or animal data)
+#   derived  computed from other values via steady-state equations (SI S2)
+#   model    taken from another mathematical model (cancer/viral); borrowed = true
+#   guess    the authors' guess
+#   protocol simulation protocol constant (initial conditions, shedding shape)
+BASES = frozenset({"data", "derived", "model", "guess", "protocol"})
 
 
 class ParameterFileError(ValueError):
@@ -39,6 +46,7 @@ class Param:
     units: str = ""
     description: str = ""
     note: str = ""
+    basis: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +107,8 @@ def _parse_entry(name: str, raw: Mapping[str, Any]) -> Param:
     for key in ("source", *OPTIONAL_KEYS):
         if key in raw and not isinstance(raw[key], str):
             raise ParameterFileError(f"[{name}].{key} must be a string")
+    if "basis" in raw and raw["basis"] not in BASES:
+        raise ParameterFileError(f"[{name}].basis must be one of {sorted(BASES)}")
     return Param(
         name=name,
         value=_as_float(name, "value", raw["value"]),
@@ -110,6 +120,7 @@ def _parse_entry(name: str, raw: Mapping[str, Any]) -> Param:
         units=raw.get("units", ""),
         description=raw.get("description", ""),
         note=raw.get("note", ""),
+        basis=raw.get("basis", ""),
     )
 
 

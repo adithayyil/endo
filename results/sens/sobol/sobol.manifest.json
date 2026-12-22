@@ -1,0 +1,56 @@
+{
+  "backend": "slurm",
+  "config": {
+    "morris": {
+      "levels": 4,
+      "trajectories": 40
+    },
+    "sens": {
+      "exclude": [
+        "muE"
+      ],
+      "fold": {
+        "data": 2.0,
+        "derived": 3.0,
+        "guess": 10.0,
+        "model": 10.0
+      },
+      "outputs": [
+        "margin",
+        "log10_ea_cyc",
+        "disease"
+      ],
+      "seed": 20261222,
+      "unit_interval": [
+        "gamma"
+      ]
+    },
+    "sobol": {
+      "always": [
+        "omega",
+        "beta1",
+        "rho0"
+      ],
+      "n": 2048,
+      "top": 8
+    }
+  },
+  "env_path": "unknown",
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "ce0df500e8ac38da3beed8aef7ae4f890b3fa6c2",
+  "result": "sobol",
+  "rows": 22528,
+  "solver": {
+    "atol": 1e-06,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-06
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

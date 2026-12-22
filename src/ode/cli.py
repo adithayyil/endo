@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -13,7 +14,7 @@ from rich.table import Table
 
 from ode import __version__, runner
 from ode import params as params_mod
-from ode.rhs import CompiledRhs
+from ode.rhs import CompiledRhs, FloatArray
 
 app = typer.Typer(
     help="Miller et al. 2025 endometriosis immune-onset ODE model. "
@@ -27,6 +28,14 @@ repro_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(repro_app, name="repro")
+sens_app = typer.Typer(
+    help="Global sensitivity: Morris screen, then Sobol.", no_args_is_help=True
+)
+app.add_typer(sens_app, name="sens")
+batch_app = typer.Typer(
+    help="Evaluate design matrices (used by slurm tasks).", hidden=True
+)
+app.add_typer(batch_app, name="batch")
 
 console = Console()
 err = Console(stderr=True)
@@ -141,13 +150,6 @@ def collect(
     payload: dict[str, Any] = dict(merged)
     np.savez(out, **payload)
     console.print(f"wrote {out}")
-
-
-@app.command()
-def sens(config: ConfigArg) -> None:
-    """Global sensitivity (Morris, then Sobol)."""
-    _ = config
-    _todo("sens", "phase 3")
 
 
 @app.command()
@@ -354,68 +356,27 @@ def repro_sweep(
         raise typer.BadParameter("backend must be local or slurm")
     if out.is_absolute():
         raise typer.BadParameter("--out must be relative to the repo for slurm")
-    from ode.backends import slurm
-
-    s = slurm.load_slurm(slurm_config)
-    console.print(f"syncing repo to {s.host}:~/{remote_dir}")
-    workdir = slurm.sync_up(s.host, Path.cwd(), remote_dir)
-    console.print("building locked venv on a compute node (uv sync --frozen)")
-    slurm.prepare_env(s, workdir)
-    run_dir = out / f"sweep_n{n}"
-    logs = f"{run_dir}/logs"
-    slurm.remote(s.host, f"mkdir -p {workdir}/{logs}")
     import math
 
+    s, workdir = _slurm_prepare(slurm_config, remote_dir)
     chunk_size = math.ceil(len(repro.sweep_points(grid)) / tasks)
     n_chunks = repro.n_sweep_chunks(grid, chunk_size)
     common = f"--n {n} --chunk-size {chunk_size} --out {out} --params {params}"
-    array = slurm.render_array(
+    _slurm_run(
         s,
-        job_name=f"endo-sweep-n{n}",
-        indices=list(range(n_chunks)),
-        workdir=workdir,
-        log_dir=logs,
-        command=f'repro sweep-chunk {common} --index "$SLURM_ARRAY_TASK_ID"',
+        workdir,
+        name=f"sweep-n{n}",
+        n_tasks=n_chunks,
+        chunk_command=f'repro sweep-chunk {common} --index "$SLURM_ARRAY_TASK_ID"',
+        collect_command=f"repro collect {common}",
+        log_dir=f"{out}/sweep_n{n}/logs",
+        wait=wait,
     )
-    job = slurm.submit(array, s.host, workdir)
-    collect = slurm.render_array(
-        s,
-        job_name=f"endo-collect-n{n}",
-        indices=[0],
-        workdir=workdir,
-        log_dir=logs,
-        command=f"repro collect {common}",
-        dependency=f"afterok:{job}",
-    )
-    collect_job = slurm.submit(collect, s.host, workdir)
-    console.print(
-        f"submitted array {job} ({n_chunks} tasks x {chunk_size} points, "
-        f"{s.cpus_per_task} cpus each) "
-        f"and collect {collect_job}"
-    )
-    if not wait:
-        console.print(f"fetch later: rsync -a {s.host}:{workdir}/{out}/ {out}/")
-        return
-    t0 = time.monotonic()
-    while True:
-        states = slurm.job_state(s.host, job)
-        final = slurm.job_state(s.host, collect_job)
-        done = states.get("COMPLETED", 0)
-        bad = {k: v for k, v in states.items() if k.split()[0] in _FAILED}
-        console.print(f"[{time.monotonic() - t0:5.0f}s] tasks {states} collect {final}")
-        if bad or any(k in _FAILED for k in final):
-            err.print(f"[red]slurm job failed: {bad or final}; logs in {logs}[/]")
-            raise typer.Exit(code=1)
-        if final.get("COMPLETED") and done == n_chunks:
-            break
-        time.sleep(15)
-    slurm.sync_back(s.host, f"{workdir}/{out}", out)
-    console.print(f"results synced to {out} ({time.monotonic() - t0:.0f}s wall)")
+    if wait:
+        from ode.backends import slurm
 
-
-_FAILED = frozenset(
-    {"FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL"}
-)
+        slurm.sync_back(s.host, f"{workdir}/{out}", out)
+        console.print(f"results synced to {out}")
 
 
 @repro_app.command("sweep-chunk", hidden=True)
@@ -516,3 +477,281 @@ def repro_hysteresis(
         }
         console.print(f"{label}: branches differ over {width:.2f} log10 units")
     _repro_manifest(out, "hysteresis", {"cases": summary, "steps": steps})
+
+
+# ------------------------------------------------------------------ slurm helpers
+
+SlurmCfgOpt = Annotated[
+    Path, typer.Option(exists=True, dir_okay=False, help="toml with [slurm]")
+]
+RemoteOpt = Annotated[str, typer.Option(help="repo dir on the cluster, under home")]
+BackendOpt = Annotated[str, typer.Option(help="local or slurm")]
+TasksOpt = Annotated[int, typer.Option(help="slurm array tasks")]
+
+
+def _slurm_prepare(slurm_config: Path, remote_dir: str) -> tuple[Any, str]:
+    from ode.backends import slurm
+
+    s = slurm.load_slurm(slurm_config)
+    console.print(f"syncing repo to {s.host}:~/{remote_dir}")
+    workdir = slurm.sync_up(s.host, Path.cwd(), remote_dir)
+    console.print("building locked venv on a compute node (uv sync --frozen)")
+    slurm.prepare_env(s, workdir)
+    return s, workdir
+
+
+def _slurm_run(s: Any, workdir: str, **kw: Any) -> None:
+    from ode.backends import slurm
+
+    try:
+        slurm.run_array(s, workdir, report=console.print, **kw)
+    except RuntimeError as exc:
+        err.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(code=1) from exc
+
+
+def _evaluate_design(
+    design: Path,
+    backend: str,
+    *,
+    workers: int | None,
+    tasks: int,
+    slurm_config: Path,
+    remote_dir: str,
+) -> FloatArray:
+    """Evaluate every row of ``design`` locally or on slurm; returns Y (n x outputs)."""
+    import math
+    import time
+
+    import numpy as np
+
+    from ode import batch
+
+    names, X, base = batch.read_design(design)
+    t0 = time.perf_counter()
+    if backend == "local":
+        np.save(
+            design.parent / "Y.npy",
+            batch.evaluate(names, X, base, workers or os.cpu_count()),
+        )
+    elif backend == "slurm":
+        from ode.backends import slurm
+
+        if design.is_absolute():
+            raise typer.BadParameter("design must be relative to the repo for slurm")
+        s, workdir = _slurm_prepare(slurm_config, remote_dir)
+        run_dir = str(design.parent)
+        slurm.push(s.host, design.parent, f"{workdir}/{run_dir}")
+        cs = math.ceil(X.shape[0] / tasks)
+        common = f"--design {design} --chunk-size {cs}"
+        _slurm_run(
+            s,
+            workdir,
+            name=design.parent.name,
+            n_tasks=batch.n_chunks(X.shape[0], cs),
+            chunk_command=f'batch chunk {common} --index "$SLURM_ARRAY_TASK_ID"',
+            collect_command=f"batch collect {common}",
+            log_dir=f"{run_dir}/logs",
+        )
+        slurm.sync_back(s.host, f"{workdir}/{run_dir}", design.parent)
+    else:
+        raise typer.BadParameter("backend must be local or slurm")
+    console.print(f"{X.shape[0]} rows evaluated in {time.perf_counter() - t0:.0f}s")
+    return np.asarray(np.load(design.parent / "Y.npy"), dtype=np.float64)
+
+
+@batch_app.command("chunk")
+def batch_chunk(
+    design: Annotated[Path, typer.Option()],
+    index: Annotated[int, typer.Option()],
+    chunk_size: Annotated[int, typer.Option()],
+) -> None:
+    from ode import batch
+
+    workers = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+    console.print(f"wrote {batch.run_chunk(design, index, chunk_size, workers)}")
+
+
+@batch_app.command("collect")
+def batch_collect(
+    design: Annotated[Path, typer.Option()],
+    chunk_size: Annotated[int, typer.Option()],
+) -> None:
+    from ode import batch
+
+    Y = batch.collect(design, chunk_size)
+    console.print(f"merged {Y.shape[0]} rows into {design.parent / 'Y.npy'}")
+
+
+# --------------------------------------------------------------------------- sens
+
+SensCfgOpt = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
+DEFAULT_SENS = Path("results/sens")
+
+
+def _sens_manifest(out: Path, name: str, extra: dict[str, Any]) -> None:
+    import json
+
+    from ode.repro import SWEEP
+
+    out.mkdir(parents=True, exist_ok=True)
+    m = {
+        "result": name,
+        "solver": SWEEP.solver.as_dict(),
+        **extra,
+        **runner.env_info(Path.cwd()),
+    }
+    (out / f"{name}.manifest.json").write_text(
+        json.dumps(m, indent=2, sort_keys=True, default=str) + "\n"
+    )
+
+
+def _factor_table(fs: Any) -> list[dict[str, Any]]:
+    return [
+        {"name": f.name, "lo": f.lo, "hi": f.hi, "log": f.log, "rule": f.rule}
+        for f in fs
+    ]
+
+
+@sens_app.command("morris")
+def sens_morris(
+    config: SensCfgOpt = Path("configs/sens.toml"),
+    backend: BackendOpt = "slurm",
+    tasks: TasksOpt = 24,
+    workers: Annotated[int | None, typer.Option()] = None,
+    slurm_config: SlurmCfgOpt = Path("configs/vel.toml"),
+    remote_dir: RemoteOpt = "endo",
+    out: OutOpt = DEFAULT_SENS,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Morris screen over all varied parameters; picks the Sobol factors."""
+    import json
+
+    import numpy as np
+
+    from ode import batch, plots, repro
+    from ode import sensitivity as sa
+
+    cfg = sa.load_config(config)
+    pset = params_mod.load(params)
+    fs = sa.factors(pset, cfg)
+    U = sa.morris_design(fs, cfg)
+    run = out / "morris"
+    design = batch.write_design(
+        run / "design.npz",
+        [f.name for f in fs],
+        sa.to_values(fs, U),
+        repro.values_for(pset),
+    )
+    console.print(f"morris: {len(fs)} factors, {U.shape[0]} rows")
+    Y = _evaluate_design(
+        design, backend, workers=workers, tasks=tasks,
+        slurm_config=slurm_config, remote_dir=remote_dir,
+    )  # fmt: skip
+    ok = np.all(np.isfinite(Y), axis=1)
+    if not ok.all():
+        err.print(f"[yellow]{(~ok).sum()} rows failed; morris needs complete data[/]")
+        raise typer.Exit(code=1)
+    res = {
+        o: sa.morris_analyze(fs, cfg, U, Y[:, batch.OUTPUTS.index(o)])
+        for o in cfg.outputs
+    }
+    selected = sa.screen(fs, {o: r["mu_star"] for o, r in res.items()}, cfg)
+    plots.morris(fs, res, run / "morris.png")
+    summary = {
+        "factors": _factor_table(fs),
+        "selected_for_sobol": selected,
+        "results": {
+            o: {
+                k: dict(zip([f.name for f in fs], v.tolist(), strict=True))
+                for k, v in r.items()
+            }
+            for o, r in res.items()
+        },
+    }
+    (run / "morris.json").write_text(json.dumps(summary, indent=2) + "\n")
+    _sens_manifest(
+        run, "morris", {"config": cfg.raw, "rows": int(U.shape[0]), "backend": backend}
+    )
+    for o, r in res.items():
+        top = sorted(
+            zip([f.name for f in fs], r["mu_star"], strict=True), key=lambda t: -t[1]
+        )[:6]
+        console.print(f"{o}: " + ", ".join(f"{n} {v:.3g}" for n, v in top))
+    console.print(f"selected for sobol: {', '.join(selected)}")
+
+
+@sens_app.command("sobol")
+def sens_sobol(
+    config: SensCfgOpt = Path("configs/sens.toml"),
+    backend: BackendOpt = "slurm",
+    tasks: TasksOpt = 24,
+    workers: Annotated[int | None, typer.Option()] = None,
+    slurm_config: SlurmCfgOpt = Path("configs/vel.toml"),
+    remote_dir: RemoteOpt = "endo",
+    out: OutOpt = DEFAULT_SENS,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Sobol indices on the factors selected by the Morris screen."""
+    import json
+
+    import numpy as np
+
+    from ode import batch, plots, repro
+    from ode import sensitivity as sa
+
+    cfg = sa.load_config(config)
+    pset = params_mod.load(params)
+    morris_json = out / "morris" / "morris.json"
+    if not morris_json.exists():
+        raise typer.BadParameter(f"run `endo sens morris` first ({morris_json})")
+    selected = json.loads(morris_json.read_text())["selected_for_sobol"]
+    fs = sa.factors(pset, cfg, selected)
+    U = sa.sobol_design(fs, cfg)
+    run = out / "sobol"
+    design = batch.write_design(
+        run / "design.npz",
+        [f.name for f in fs],
+        sa.to_values(fs, U),
+        repro.values_for(pset),
+    )
+    console.print(f"sobol: {len(fs)} factors, {U.shape[0]} rows")
+    Y = _evaluate_design(
+        design, backend, workers=workers, tasks=tasks,
+        slurm_config=slurm_config, remote_dir=remote_dir,
+    )  # fmt: skip
+    n_bad = int((~np.all(np.isfinite(Y), axis=1)).sum())
+    if n_bad:
+        err.print(f"[yellow]{n_bad} rows failed; sobol needs complete data[/]")
+        raise typer.Exit(code=1)
+    res = {
+        o: sa.sobol_analyze(fs, cfg, Y[:, batch.OUTPUTS.index(o)]) for o in cfg.outputs
+    }
+    plots.sobol(fs, res, run / "sobol.png")
+    plots.marginal_disease(
+        fs, U, Y[:, batch.OUTPUTS.index("disease")], run / "marginal.png"
+    )
+    summary = {
+        "factors": _factor_table(fs),
+        "disease_rate": float(np.mean(Y[:, batch.OUTPUTS.index("disease")])),
+        "results": {
+            o: {
+                k: dict(zip([f.name for f in fs], v.tolist(), strict=True))
+                for k, v in r.items()
+            }
+            for o, r in res.items()
+        },
+    }
+    (run / "sobol.json").write_text(json.dumps(summary, indent=2) + "\n")
+    _sens_manifest(
+        run, "sobol", {"config": cfg.raw, "rows": int(U.shape[0]), "backend": backend}
+    )
+    for o, r in res.items():
+        top = sorted(
+            zip([f.name for f in fs], r["ST"], r["S1"], strict=True),
+            key=lambda t: -t[1],
+        )
+        console.print(
+            f"{o}: "
+            + ", ".join(f"{n} ST={st:.2f} S1={s1:.2f}" for n, st, s1 in top[:6])
+        )

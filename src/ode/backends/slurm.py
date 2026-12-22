@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import time
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ode.runner import ExperimentConfig, SlurmConfig, parse_slurm
@@ -208,3 +209,76 @@ def sync_back(host: str, remote_path: str, local_dir: Path) -> None:
         ["rsync", "-a", f"{host}:{remote_path.rstrip('/')}/", f"{local_dir}/"],
         check=True,
     )
+
+
+FAILED_STATES = frozenset(
+    {"FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL"}
+)
+
+
+def push(host: str, local_dir: Path, remote_dir: str) -> None:
+    """rsync a local directory (e.g. a design under results/) to the cluster."""
+    remote(host, f"mkdir -p {shlex.quote(remote_dir)}")
+    subprocess.run(
+        ["rsync", "-a", f"{local_dir}/", f"{host}:{remote_dir}/"], check=True
+    )
+
+
+def run_array(
+    s: SlurmConfig,
+    workdir: str,
+    *,
+    name: str,
+    n_tasks: int,
+    chunk_command: str,
+    collect_command: str,
+    log_dir: str,
+    wait: bool = True,
+    poll: float = 15.0,
+    report: Callable[[str], None] = print,
+) -> tuple[str, str]:
+    """Submit an array of ``n_tasks`` plus a dependent collect job; optionally wait.
+
+    ``chunk_command`` should use ``$SLURM_ARRAY_TASK_ID``. Raises on any failed task.
+    Returns (array job id, collect job id).
+    """
+    remote(s.host, f"mkdir -p {shlex.quote(workdir)}/{shlex.quote(log_dir)}")
+    job = submit(
+        render_array(
+            s,
+            job_name=f"endo-{name}",
+            indices=list(range(n_tasks)),
+            workdir=workdir,
+            log_dir=log_dir,
+            command=chunk_command,
+        ),
+        s.host,
+        workdir,
+    )
+    collect_job = submit(
+        render_array(
+            s,
+            job_name=f"endo-{name}-collect",
+            indices=[0],
+            workdir=workdir,
+            log_dir=log_dir,
+            command=collect_command,
+            dependency=f"afterok:{job}",
+        ),
+        s.host,
+        workdir,
+    )
+    report(f"submitted array {job} ({n_tasks} tasks) and collect {collect_job}")
+    if not wait:
+        return job, collect_job
+    t0 = time.monotonic()
+    while True:
+        states = job_state(s.host, job)
+        final = job_state(s.host, collect_job)
+        bad = {k: v for k, v in (states | final).items() if k in FAILED_STATES}
+        report(f"[{time.monotonic() - t0:5.0f}s] tasks {states} collect {final}")
+        if bad:
+            raise RuntimeError(f"slurm job {job} failed: {bad}; logs in {log_dir}")
+        if final.get("COMPLETED") and states.get("COMPLETED", 0) == n_tasks:
+            return job, collect_job
+        time.sleep(poll)
