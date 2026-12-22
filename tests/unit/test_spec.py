@@ -15,6 +15,7 @@ def test_base_states() -> None:
 
 def test_names_in() -> None:
     assert names_in("a * exp(-b * t) + max(c, 0)") == {"a", "b", "c", "t"}
+    assert names_in("sin(pi * t / p) ** 2") == {"t", "p"}
 
 
 @pytest.mark.parametrize(

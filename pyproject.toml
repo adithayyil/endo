@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 analysis = ["SALib>=1.5", "emcee>=3.1"]
 sbml = ["libroadrunner>=2.7", "python-libsbml>=5.20"]
+plot = ["matplotlib>=3.9"]
 
 [project.urls]
 Repository = "https://github.com/adithayyil/endo"

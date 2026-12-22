@@ -6,7 +6,7 @@ the same text compiles to a numpy right-hand side (:mod:`ode.rhs`) and translate
 SBML (:mod:`ode.sbml`) without the two drifting apart.
 
 Allowed syntax: numbers, names, ``+ - * / **``, unary minus, parentheses, and calls to
-the functions in :data:`ALLOWED_FUNCTIONS`.
+the functions in :data:`ALLOWED_FUNCTIONS`; ``pi`` is the only named constant.
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Protocol
 
-ALLOWED_FUNCTIONS = frozenset({"exp", "log", "sqrt", "min", "max"})
+ALLOWED_FUNCTIONS = frozenset({"exp", "log", "sqrt", "sin", "cos", "min", "max"})
+CONSTANTS = frozenset({"pi"})
 TIME = "t"
-_RESERVED = ALLOWED_FUNCTIONS | {TIME}
+_RESERVED = ALLOWED_FUNCTIONS | CONSTANTS | {TIME}
 _ALLOWED_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
 _ALLOWED_UNARY = (ast.USub, ast.UAdd)
 _OPERATOR_NODES = (*_ALLOWED_BINOPS, *_ALLOWED_UNARY, ast.Load)
@@ -113,11 +114,13 @@ def parse_formula(formula: str) -> ast.Expression:
 
 
 def names_in(formula: str) -> frozenset[str]:
-    """Free names in ``formula``, excluding function names (time ``t`` is included)."""
+    """Free names in ``formula``, excluding functions and constants (``t`` included)."""
     return frozenset(
         n.id
         for n in ast.walk(parse_formula(formula))
-        if isinstance(n, ast.Name) and n.id not in ALLOWED_FUNCTIONS
+        if isinstance(n, ast.Name)
+        and n.id not in ALLOWED_FUNCTIONS
+        and n.id not in CONSTANTS
     )
 
 
@@ -173,13 +176,68 @@ def extend(spec: ModelSpec, ext: Extension) -> ModelSpec:
     )
 
 
-def base_model() -> ModelSpec:
+# Parameters of the base model, in the order of upstream default_parameters.m.
+BASE_PARAMETERS: tuple[str, ...] = (
+    "muM", "muK", "etaE", "etaK", "etaM", "deltaM", "deltaK", "deltaE0", "deltaE",
+    "sigma", "MC", "KC", "EC", "CM1", "CM2", "CKA", "beta2", "beta12", "beta21",
+    "thetaM", "thetaK", "gamma", "rhoF", "muE", "omega", "beta1", "rho0",
+)  # fmt: skip
+
+# Hard-coded constants of the cyclic influx in fn_immune_ode_system.m, made explicit.
+CYCLIC_PARAMETERS: tuple[str, ...] = ("muE_amp", "muE_phase", "muE_period", "muE_power")
+
+# muE(t) for cyclic influx: (2*10^4) .* (sin(pi*(t+12)/28)).^160 upstream.
+CYCLIC_INFLUX = "muE_amp * sin(pi * (t + muE_phase) / muE_period) ** muE_power"
+
+# Shared sub-expressions, written out the same way as the matlab source.
+_MTOT = "(M0 + M1 + M2)"
+_ETOT = "(EF + EA)"
+_KILL = "omega * (gamma * KA + (1 - gamma) * M1)"
+
+# Transcribed from upstream matlab_code/fn_immune_ode_system.m (zenodo 15353771, v1.0).
+# Y order there: [M0, M1, M2, K0, KA, E0, EF, EA], same as BASE_STATES.
+_BASE_EQUATIONS: dict[str, str] = {
+    "M0": (
+        f"muM + etaM * (1 - {_MTOT} / MC) * {_MTOT} - beta1 * {_ETOT} * M0"
+        " - thetaM * (KA / (CKA + KA)) * M0 - beta2 * M0 - deltaM * M0"
+    ),
+    "M1": (
+        f"beta1 * {_ETOT} * M0 + thetaM * (KA / (CKA + KA)) * M0"
+        " + beta21 * M2 - beta12 * M1 - deltaM * M1"
+    ),
+    "M2": "beta2 * M0 + beta12 * M1 - beta21 * M2 - deltaM * M2",
+    "K0": "muK - thetaK * K0 * (M1 / (CM1 + M1)) - deltaK * K0",
+    "KA": (
+        "thetaK * K0 * (M1 / (CM1 + M1)) + etaK * (1 - (KA + K0) / KC) * KA"
+        f" - sigma * {_ETOT} * KA - deltaK * KA"
+    ),
+    "E0": "{muE} - deltaE0 * (rho0 * E0 + (1 - rho0) * E0)",
+    "EF": f"deltaE0 * rho0 * E0 - {_KILL} * EF - rhoF * EF - deltaE * EF",
+    "EA": (
+        "rhoF * EF + etaE * (1 - EA / EC) * (M2 / (CM2 + M2)) * EA"
+        f" - {_KILL} * EA - deltaE * EA"
+    ),
+}
+
+# Initial conditions from the upstream run scripts (y0 in script_parameter_sweep.m).
+INITIAL_CONDITION_PARAMS: dict[str, str] = {s: f"ic_{s}" for s in BASE_STATES}
+
+
+def base_model(*, cyclic: bool = False) -> ModelSpec:
     """The Miller et al. 2025 model.
 
-    TODO(phase 1): transcribe the 8 equations from the paper's methods and cross-check
-    against ``matlab_code/fn_immune_ode_system.m`` in the upstream archive
-    (``data/upstream``). Left empty on purpose: ARCH.md forbids guessed terms.
+    ``cyclic=False`` is the constant-influx system (``muE`` is a parameter);
+    ``cyclic=True`` replaces ``muE`` with the menstrual-cycle pulse train, matching
+    ``constMuE = false`` upstream.
     """
-    raise NotImplementedError(
-        "base model equations not transcribed yet (phase 1, see ARCH.md)"
+    mu_e = f"({CYCLIC_INFLUX})" if cyclic else "muE"
+    equations = {k: v.replace("{muE}", mu_e) for k, v in _BASE_EQUATIONS.items()}
+    params = BASE_PARAMETERS + (CYCLIC_PARAMETERS if cyclic else ())
+    params += tuple(INITIAL_CONDITION_PARAMS.values())
+    return ModelSpec(
+        name="miller2025" + ("-cyclic" if cyclic else "-constant"),
+        states=BASE_STATES,
+        parameters=params,
+        equations=MappingProxyType(equations),
+        initial_conditions=MappingProxyType(INITIAL_CONDITION_PARAMS),
     )

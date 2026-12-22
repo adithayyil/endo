@@ -21,4 +21,4 @@ results/*
 !results/.gitkeep
 !results/*/
 results/*/*
-!results/*/manifest.json
+!results/*/*manifest.json

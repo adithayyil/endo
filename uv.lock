@@ -376,6 +376,9 @@ analysis = [
     { name = "emcee" },
     { name = "salib" },
 ]
+plot = [
+    { name = "matplotlib" },
+]
 sbml = [
     { name = "libroadrunner" },
     { name = "python-libsbml" },
@@ -393,6 +396,7 @@ requires-dist = [
     { name = "blake3", specifier = ">=0.4" },
     { name = "emcee", marker = "extra == 'analysis'", specifier = ">=3.1" },
     { name = "libroadrunner", marker = "extra == 'sbml'", specifier = ">=2.7" },
+    { name = "matplotlib", marker = "extra == 'plot'", specifier = ">=3.9" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "python-libsbml", marker = "extra == 'sbml'", specifier = ">=5.20" },
     { name = "rich", specifier = ">=13.7" },
@@ -400,7 +404,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.13" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["analysis", "sbml"]
+provides-extras = ["analysis", "sbml", "plot"]
 
 [package.metadata.requires-dev]
 dev = [

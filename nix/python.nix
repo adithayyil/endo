@@ -45,13 +45,14 @@
         ]
       );
 
-      # `analysis` is on in dev/test; `sbml` stays off until libroadrunner is patched.
+      # `analysis` and `plot` are on in dev/test; `sbml` stays off until libroadrunner is patched.
       deps = {
         runtime = workspace.deps.default;
         dev = {
           ode = [
             "dev"
             "analysis"
+            "plot"
           ];
         };
       };

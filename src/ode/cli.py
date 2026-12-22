@@ -22,6 +22,11 @@ app = typer.Typer(
 )
 params_app = typer.Typer(help="Inspect and lint parameter files.", no_args_is_help=True)
 app.add_typer(params_app, name="params")
+repro_app = typer.Typer(
+    help="Reproduce Miller et al. 2025 figures (needs the plot extra).",
+    no_args_is_help=True,
+)
+app.add_typer(repro_app, name="repro")
 
 console = Console()
 err = Console(stderr=True)
@@ -202,3 +207,170 @@ def params_show(
             p.source,
         )
     console.print(table)
+
+
+# ------------------------------------------------------------------------- repro
+
+DEFAULT_REPRO = Path("results/repro")
+OutOpt = Annotated[Path, typer.Option("--out", help="output directory")]
+ParamsOpt = Annotated[Path, typer.Option("--params", exists=True, dir_okay=False)]
+
+
+def _repro_manifest(out: Path, name: str, extra: dict[str, Any]) -> None:
+    import json
+
+    from ode.repro import SWEEP
+
+    manifest = {
+        "result": name,
+        "protocol": {
+            "t_end_const": SWEEP.t_end_const,
+            "dt": SWEEP.dt,
+            "t_const_min_eval": SWEEP.t_const_min_eval,
+            "t_end_cyclic": SWEEP.t_end_cyclic,
+            "window": list(SWEEP.window),
+        },
+        "solver": SWEEP.solver.as_dict(),
+        **extra,
+        **runner.env_info(Path.cwd()),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{name}.manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n"
+    )
+
+
+@repro_app.command("timeseries")
+def repro_timeseries(
+    out: OutOpt = DEFAULT_REPRO, params: ParamsOpt = DEFAULT_PARAMS
+) -> None:
+    """Example trajectories: attachment outcomes and the rho0 sweep."""
+    from ode import plots, repro
+
+    pset = params_mod.load(params)
+    att = [
+        repro.run_timeseries(pset, ov, label)
+        for label, ov in repro.ATTACHMENT_EXAMPLES.items()
+    ]
+    plots.ea_traces(att, out / "attachment_examples.png", "EA under cyclic influx")
+    rho = [
+        repro.run_timeseries(
+            pset, {"omega": 1e-5, "beta1": 1e-6, "rho0": r}, f"rho0 = {r:g}"
+        )
+        for r in repro.RHO0_SWEEP
+    ]
+    plots.ea_traces(
+        rho,
+        out / "rho0_sweep.png",
+        "EA vs retrograde proportion (omega=1e-5, beta1=1e-6)",
+    )
+    plots.timeseries_panel(att[1:2], out / "default_system.png", "default parameters")
+    import numpy as np
+
+    np.savez(
+        out / "timeseries.npz",
+        **{
+            f"{prefix}{k}_{f}": getattr(ts, f)
+            for prefix, group in (("att", att), ("rho", rho))
+            for k, ts in enumerate(group)
+            for f in ("t", "y")
+        },
+    )
+    _repro_manifest(
+        out,
+        "timeseries",
+        {
+            "attachment": {ts.label: dict(ts.overrides) for ts in att},
+            "rho0_sweep": list(repro.RHO0_SWEEP),
+        },
+    )
+    console.print(f"wrote timeseries figures to {out}")
+
+
+@repro_app.command("sweep")
+def repro_sweep(
+    n: Annotated[int, typer.Option(help="grid points per axis (upstream: 101)")] = 101,
+    workers: Annotated[int | None, typer.Option()] = None,
+    out: OutOpt = DEFAULT_REPRO,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """omega x beta1 heatmaps for rho0 in {0.01, 0.1, 0.2}."""
+    import time
+
+    import numpy as np
+
+    from ode import plots, repro
+
+    pset = params_mod.load(params)
+    grid = repro.upstream_grid(n=n)
+    t0 = time.perf_counter()
+    data = repro.run_sweep(pset, grid, workers=workers)
+    elapsed = time.perf_counter() - t0
+    out.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = dict(data)
+    np.savez_compressed(out / f"sweep_n{n}.npz", **payload)
+    plots.sweep_heatmaps(data, out / f"sweep_n{n}.png")
+    plots.rho0_effect(data, out / f"sweep_n{n}_rho0.png")
+    frac = 1.0 - data["low_ea"].reshape(len(grid.rho0), -1).mean(axis=1)
+    _repro_manifest(
+        out,
+        f"sweep_n{n}",
+        {
+            "grid": {"n": n, "rho0": list(grid.rho0)},
+            "n_points": int(data["low_ea"].size),
+            "all_success": bool(data["success"].all()),
+            "disease_fraction": dict(
+                zip(map(str, grid.rho0), frac.tolist(), strict=True)
+            ),
+            "seconds": round(elapsed, 1),
+        },
+    )
+    for r, f in zip(grid.rho0, frac, strict=True):
+        console.print(f"rho0={r:g}: disease in {f:.1%} of grid")
+    console.print(f"{data['low_ea'].size} points in {elapsed:.0f}s -> {out}")
+
+
+@repro_app.command("hysteresis")
+def repro_hysteresis(
+    steps: Annotated[int, typer.Option(help="points per sweep direction")] = 161,
+    out: OutOpt = DEFAULT_REPRO,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Warm-started up/down sweeps of omega and beta1 (constant influx)."""
+    import numpy as np
+
+    from ode import plots, repro
+
+    pset = params_mod.load(params)
+    cases = {
+        "omega (beta1=1e-6, rho0=0.1)": (
+            "omega",
+            np.linspace(-7.0, -3.0, steps),
+            {"beta1": 1e-6, "rho0": 0.1},
+        ),
+        "beta1 (omega=10^-5.3, rho0=0.1)": (
+            "beta1",
+            np.linspace(-8.0, -4.0, steps),
+            {"omega": 10**-5.3, "rho0": 0.1},
+        ),
+    }
+    summary: dict[str, Any] = {}
+    for label, (param, xs, fixed) in cases.items():
+        up, down = repro.steady_state_sweep(pset, param, xs.tolist(), fixed)
+        plots.hysteresis({label: (up, down)}, out / f"hysteresis_{param}.png", param)
+        width = repro.hysteresis_width(up, down)
+        np.savez(
+            out / f"hysteresis_{param}.npz",
+            x_up=up.log10_param,
+            y_up=up.state,
+            x_down=down.log10_param,
+            y_down=down.state,
+            res_up=up.residual,
+            res_down=down.residual,
+        )
+        summary[label] = {
+            "hysteresis_width_log10": width,
+            "max_residual": float(max(up.residual.max(), down.residual.max())),
+        }
+        console.print(f"{label}: branches differ over {width:.2f} log10 units")
+    _repro_manifest(out, "hysteresis", {"cases": summary, "steps": steps})

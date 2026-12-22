@@ -281,17 +281,10 @@ def _git_dirty(repo: Path) -> bool | None:
     return bool(out.stdout.strip())
 
 
-def build_manifest(
-    cfg: ExperimentConfig, key: str, repo: Path, backend: str
-) -> dict[str, Any]:
+def env_info(repo: Path) -> dict[str, Any]:
+    """Provenance of the code and environment, for any manifest."""
     lock = repo / "flake.lock"
     return {
-        "key": key,
-        "experiment": cfg.name,
-        "config_path": str(cfg.path),
-        "config": dict(cfg.raw),
-        "backend": backend,
-        "solver": cfg.solver.as_dict() | {"t_end": cfg.t_end},
         "git_rev": _git_rev(repo),
         "git_dirty": _git_dirty(repo),
         "flake_lock_blake3": blake3(lock.read_bytes()).hexdigest()
@@ -304,6 +297,20 @@ def build_manifest(
             "python": platform.python_version(),
         },
         "env_path": os.environ.get("ODE_ENV_PATH", "unknown"),  # nix / venv / apptainer
+    }
+
+
+def build_manifest(
+    cfg: ExperimentConfig, key: str, repo: Path, backend: str
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "experiment": cfg.name,
+        "config_path": str(cfg.path),
+        "config": dict(cfg.raw),
+        "backend": backend,
+        "solver": cfg.solver.as_dict() | {"t_end": cfg.t_end},
+        **env_info(repo),
     }
 
 

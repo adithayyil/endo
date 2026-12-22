@@ -6,33 +6,399 @@
 # run raises, and `endo params lint --release` (run by `nix flake check` on release
 # versions) rejects the file.
 #
-# Only the three varied parameters named in ARCH.md are listed so far. The full set,
-# including initial conditions, comes from the figshare supplement and
-# matlab_code/default_parameters.m in the upstream archive (phase 1, step 2).
+# All values come from the upstream code archive (zenodo 10.5281/zenodo.15353770,
+# record 15353771, v1.0), linked at data/upstream. Not yet cross-checked against the
+# figshare supplement tables (10.6084/m9.figshare.c.7881997).
+# Where the source gives no sweep range, lo = hi = value: phase 3 has to source ranges
+# before those parameters can be varied.
 
-[rho0]
-description = "retrograde shed proportion"
-value = 0.0
-lo = 0.0
-hi = 0.0
-source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
-borrowed = false
-todo = true
 
-[beta1]
-description = "macrophage detection rate"
-value = 0.0
-lo = 0.0
-hi = 0.0
-source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
+[muM]
+description = "macrophage influx"
+value = 10000.0
+lo = 10000.0
+hi = 10000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
 borrowed = false
-todo = true
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[muK]
+description = "NK cell influx"
+value = 3500.0
+lo = 3500.0
+hi = 3500.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "upstream comment: old 1e4, new 3.5e3; no sweep range in source; bounds pinned to value until phase 3"
+
+[etaE]
+description = "attached endometrial growth rate"
+value = 1.0
+lo = 1.0
+hi = 1.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[etaK]
+description = "activated NK proliferation rate"
+value = 0.02
+lo = 0.02
+hi = 0.02
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[etaM]
+description = "macrophage proliferation rate"
+value = 0.2
+lo = 0.2
+hi = 0.2
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[deltaM]
+description = "macrophage death rate"
+value = 0.02
+lo = 0.02
+hi = 0.02
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[deltaK]
+description = "NK cell death rate"
+value = 0.02
+lo = 0.02
+hi = 0.02
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[deltaE0]
+description = "eutopic endometrial shedding rate"
+value = 1.0
+lo = 1.0
+hi = 1.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[deltaE]
+description = "ectopic endometrial death rate"
+value = 0.14
+lo = 0.14
+hi = 0.14
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[sigma]
+description = "NK inactivation by endometrial cells"
+value = 1e-05
+lo = 1e-05
+hi = 1e-05
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[MC]
+description = "macrophage carrying capacity"
+value = 1000000.0
+lo = 1000000.0
+hi = 1000000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[KC]
+description = "NK carrying capacity"
+value = 1000000.0
+lo = 1000000.0
+hi = 1000000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[EC]
+description = "attached endometrial carrying capacity"
+value = 1000000000.0
+lo = 1000000000.0
+hi = 1000000000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[CM1]
+description = "M1 half-saturation for NK activation"
+value = 100000.0
+lo = 100000.0
+hi = 100000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[CM2]
+description = "M2 half-saturation for lesion growth"
+value = 100.0
+lo = 100.0
+hi = 100.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[CKA]
+description = "KA half-saturation for M1 activation"
+value = 100000.0
+lo = 100000.0
+hi = 100000.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "upstream comment: old 1e6, new 1e5; no sweep range in source; bounds pinned to value until phase 3"
+
+[beta2]
+description = "M0 to M2 polarisation rate"
+value = 0.001
+lo = 0.001
+hi = 0.001
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[beta12]
+description = "M1 to M2 switching rate"
+value = 5e-05
+lo = 5e-05
+hi = 5e-05
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[beta21]
+description = "M2 to M1 switching rate"
+value = 5e-05
+lo = 5e-05
+hi = 5e-05
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[thetaM]
+description = "KA-driven M1 activation rate"
+value = 5e-08
+lo = 5e-08
+hi = 5e-08
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[thetaK]
+description = "M1-driven NK activation rate"
+value = 0.7
+lo = 0.7
+hi = 0.7
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "upstream comment: old 0.2, new 0.7; no sweep range in source; bounds pinned to value until phase 3"
+
+[gamma]
+description = "NK share of clearance (vs M1)"
+value = 0.8
+lo = 0.8
+hi = 0.8
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[rhoF]
+description = "attachment rate from peritoneal fluid"
+value = 0.1
+lo = 0.01
+hi = 0.5
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "range from script_parameter_sweep_rhoF.m values"
+
+[muE]
+description = "constant eutopic endometrial influx"
+value = 1260.0
+lo = 1260.0
+hi = 1260.0
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
 
 [omega]
 description = "immune clearance rate"
+value = 1e-05
+lo = 1e-06
+hi = 0.0001
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "range from script_parameter_sweep.m (log10 -6..-4)"
+
+[beta1]
+description = "macrophage detection rate"
+value = 1e-06
+lo = 1e-07
+hi = 1e-05
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "range from script_parameter_sweep.m (log10 -7..-5)"
+
+[rho0]
+description = "retrograde shed proportion"
+value = 0.1
+lo = 0.0
+hi = 0.2
+source = "upstream matlab_code/default_parameters.m (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "range from script_example_systems.m rho0 sweep (0..0.2)"
+
+[muE_amp]
+description = "cyclic influx amplitude"
+value = 20000.0
+lo = 20000.0
+hi = 20000.0
+source = "upstream matlab_code/fn_immune_ode_system.m (zenodo 15353771 v1.0), hard-coded"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[muE_phase]
+description = "cyclic influx phase shift (days)"
+value = 12.0
+lo = 12.0
+hi = 12.0
+source = "upstream matlab_code/fn_immune_ode_system.m (zenodo 15353771 v1.0), hard-coded"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[muE_period]
+description = "cycle length (days)"
+value = 28.0
+lo = 28.0
+hi = 28.0
+source = "upstream matlab_code/fn_immune_ode_system.m (zenodo 15353771 v1.0), hard-coded"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[muE_power]
+description = "cyclic influx pulse sharpness exponent"
+value = 160.0
+lo = 160.0
+hi = 160.0
+source = "upstream matlab_code/fn_immune_ode_system.m (zenodo 15353771 v1.0), hard-coded"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_M0]
+description = "initial M0 (cells/mL)"
+value = 900000.0
+lo = 900000.0
+hi = 900000.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_M1]
+description = "initial M1 (cells/mL)"
+value = 100.0
+lo = 100.0
+hi = 100.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_M2]
+description = "initial M2 (cells/mL)"
+value = 45000.0
+lo = 45000.0
+hi = 45000.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_K0]
+description = "initial K0 (cells/mL)"
+value = 500000.0
+lo = 500000.0
+hi = 500000.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_KA]
+description = "initial KA (cells/mL)"
+value = 20000.0
+lo = 20000.0
+hi = 20000.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_E0]
+description = "initial E0 (cells/mL)"
 value = 0.0
 lo = 0.0
 hi = 0.0
-source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
 borrowed = false
-todo = true
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_EF]
+description = "initial EF (cells/mL)"
+value = 0.0
+lo = 0.0
+hi = 0.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
+
+[ic_EA]
+description = "initial EA (cells/mL)"
+value = 0.0
+lo = 0.0
+hi = 0.0
+source = "upstream matlab_code/script_parameter_sweep.m y0 (zenodo 15353771 v1.0)"
+borrowed = false
+todo = false
+note = "no sweep range in source; bounds pinned to value until phase 3"
