@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and the original model paper."
+title: "endo: python port and extension of the Miller et al. 2025 immune-onset ODE model"
+version: 0.1.0.dev0
+license: MIT
+repository-code: "https://github.com/adithayyil/endo"
+authors:
+  - family-names: Thayyil
+    given-names: Adithya
+references:
+  - type: article
+    title: "Mathematical modelling of macrophage and natural killer cell immune response during early stages of peritoneal endometriosis lesion onset"
+    authors:
+      - family-names: Miller
+        given-names: Claire M.
+      - family-names: Germano
+        given-names: Domenic P. J.
+      - family-names: Chenoweth
+        given-names: Alicia M.
+      - family-names: Holdsworth-Carson
+        given-names: Sarah
+    journal: "Journal of the Royal Society Interface"
+    volume: 22
+    issue: 229
+    start: "20250076"
+    year: 2025
+    doi: 10.1098/rsif.2025.0076
+  - type: software
+    title: "Code for: Mathematical modelling of macrophage and natural killer cell immune response during early stages of peritoneal endometriosis lesion onset"
+    authors:
+      - family-names: Miller
+        given-names: Claire M.
+      - family-names: Germano
+        given-names: Domenic P. J.
+    version: v1.0
+    doi: 10.5281/zenodo.15353770
+    license: CC-BY-4.0

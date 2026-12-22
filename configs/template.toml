@@ -1,0 +1,36 @@
+# Experiment config template. Copy to configs/<name>.toml and fill in.
+# Everything outside [slurm] and [local] feeds the result cache key.
+
+[experiment]
+name = "template"
+seed = 20261222
+n_samples = 1024
+chunk_size = 128
+
+[model]
+params = "data/params/base.toml"
+extensions = []
+
+[solver]
+method = "BDF" # BDF | Radau | LSODA
+rtol = 1e-8
+atol = 1e-10
+t_end = 0.0    # TODO: simulation horizon in model time units (phase 1)
+
+[sample]
+# bounds come from lo/hi in the params file; todo params are rejected
+params = ["rho0", "beta1", "omega"]
+
+# Only needed for `endo sweep --backend slurm`. Cluster facts are in ARCH.md (compute).
+# partition: short (4h) | normal (1 day, default); `long` needs a qos you don't have.
+# mem is per task; the cluster default is 6 GiB per cpu, far more than an ode solve needs.
+[slurm]
+host = "vel"
+partition = "short"
+time = "01:00:00"
+mem = "2G"
+cpus_per_task = 1
+# no nix on vel: the repo is synced to the cluster and `uv sync --frozen` builds .venv
+launcher = ".venv/bin/endo"
+max_array_size = 1001       # vel MaxArraySize
+extra = []

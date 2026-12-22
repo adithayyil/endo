@@ -1,0 +1,24 @@
+# nix / direnv
+result
+result-*
+.direnv/
+.pre-commit-config.yaml
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+dist/
+
+# data: upstream is a symlink into /nix/store made by the devshell
+data/upstream
+
+# results: cache is local, manifests are tracked
+results/*
+!results/.gitkeep
+!results/*/
+results/*/*
+!results/*/manifest.json

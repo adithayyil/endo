@@ -1,0 +1,11 @@
+{
+  "title": "endo: python port and extension of the Miller et al. 2025 immune-onset ODE model",
+  "upload_type": "software",
+  "description": "Python port, identifiability analysis and one mechanistic extension of the Miller et al. 2025 immune-onset ODE model of endometriosis lesion onset. Outputs are hypotheses, not medical advice.",
+  "creators": [{ "name": "Thayyil, Adithya" }],
+  "license": "MIT",
+  "related_identifiers": [
+    { "identifier": "10.1098/rsif.2025.0076", "relation": "isSupplementTo", "scheme": "doi" },
+    { "identifier": "10.5281/zenodo.15353770", "relation": "isDerivedFrom", "scheme": "doi" }
+  ]
+}

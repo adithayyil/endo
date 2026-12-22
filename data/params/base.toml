@@ -1,0 +1,38 @@
+# Parameters for the Miller et al. 2025 model, with provenance.
+#
+# Every entry: value, lo, hi (plausible sweep bounds), source, borrowed, todo.
+# Optional: units, description, note.
+# `todo = true` means the value has not been pulled from the source yet; using it in a
+# run raises, and `endo params lint --release` (run by `nix flake check` on release
+# versions) rejects the file.
+#
+# Only the three varied parameters named in ARCH.md are listed so far. The full set,
+# including initial conditions, comes from the figshare supplement and
+# matlab_code/default_parameters.m in the upstream archive (phase 1, step 2).
+
+[rho0]
+description = "retrograde shed proportion"
+value = 0.0
+lo = 0.0
+hi = 0.0
+source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
+borrowed = false
+todo = true
+
+[beta1]
+description = "macrophage detection rate"
+value = 0.0
+lo = 0.0
+hi = 0.0
+source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
+borrowed = false
+todo = true
+
+[omega]
+description = "immune clearance rate"
+value = 0.0
+lo = 0.0
+hi = 0.0
+source = "TODO: figshare 10.6084/m9.figshare.c.7881997 / upstream default_parameters.m"
+borrowed = false
+todo = true
