@@ -151,3 +151,17 @@ def test_env_info_reports_the_startup_snapshot(tmp_path: Path) -> None:
     assert info["git_dirty"] is False
     assert info["git_modified"] == []
     assert runner.git_state(repo).dirty is True
+
+
+def test_env_info_prefers_inherited_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("dirty here\n")
+    monkeypatch.setenv(
+        "ODE_PROVENANCE", '{"rev":"abc","modified":[],"untracked":["x.json"]}'
+    )
+    info = runner.env_info(repo)
+    assert info["git_rev"] == "abc"
+    assert info["git_dirty"] is False
+    assert info["git_untracked"] == ["x.json"]

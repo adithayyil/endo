@@ -17,7 +17,7 @@ import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from ode.runner import ExperimentConfig, SlurmConfig, parse_slurm
+from ode.runner import ExperimentConfig, SlurmConfig, parse_slurm, provenance_json
 
 # No prompts; a dead connection (e.g. a long srun) fails after ~2 min, not hangs.
 SSH_OPTS: tuple[str, ...] = (
@@ -118,6 +118,8 @@ def render_array(
         "set -euo pipefail",
         "export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1",
         f"export ODE_ENV_PATH={shlex.quote('slurm:' + s.launcher)}",
+        # the cluster copy has no usable git; manifests there report the submitter's
+        f"export ODE_PROVENANCE={shlex.quote(provenance_json(Path.cwd()))}",
         f"cd {shlex.quote(workdir)}",
         f"{s.launcher} {command}",
     ]

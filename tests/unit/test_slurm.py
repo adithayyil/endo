@@ -65,6 +65,7 @@ def test_render_array_dependency() -> None:
     )
     assert "#SBATCH --dependency=afterok:123" in script
     assert script.rstrip().endswith("endo repro collect")
+    assert "export ODE_PROVENANCE=" in script  # cluster copy has no usable git
 
 
 def test_vel_config_loads(repo_root: Path) -> None:

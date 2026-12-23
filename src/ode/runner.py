@@ -327,13 +327,35 @@ def snapshot_git(repo: Path) -> GitState:
     return _SNAPSHOTS[key]
 
 
+def provenance_json(repo: Path) -> str:
+    """This process's git snapshot, for jobs that run where git is unavailable."""
+    st = snapshot_git(repo)
+    return json.dumps(
+        {"rev": st.rev, "modified": st.modified, "untracked": st.untracked},
+        separators=(",", ":"),
+    )
+
+
+def _inherited() -> GitState | None:
+    raw = os.environ.get("ODE_PROVENANCE")
+    if not raw:
+        return None
+    d = json.loads(raw)
+
+    def tup(x: Any) -> tuple[str, ...] | None:
+        return None if x is None else tuple(str(v) for v in x)
+
+    return GitState(d.get("rev"), tup(d.get("modified")), tup(d.get("untracked")))
+
+
 def env_info(repo: Path) -> dict[str, Any]:
     """Provenance of the code and environment, for any manifest.
 
     ``git_dirty`` is true iff tracked files had changes when the process started
     (``snapshot_git``); untracked files are listed but do not make a tree dirty.
+    Slurm jobs inherit the submitting process's snapshot via ``ODE_PROVENANCE``.
     """
-    st = _SNAPSHOTS.get(repo.resolve()) or git_state(repo)
+    st = _inherited() or _SNAPSHOTS.get(repo.resolve()) or git_state(repo)
     lock = repo / "flake.lock"
     return {
         "git_rev": st.rev,
