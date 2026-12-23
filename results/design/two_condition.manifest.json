@@ -1,0 +1,24 @@
+{
+  "assumption": "own_pf removes the fluid component exactly and adds no noise; residual d_other (isolation, 3D structure, E:T, assay time) is not measurable in a dish",
+  "d_pf_basis": "illustrative; no sourced magnitude for the fluid effect",
+  "env_path": "unknown",
+  "false_positive": "both groups in the default regime",
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "9971912c14a155baf3ed19265b7705390a22a586",
+  "group_test": "two-sided; welch on ln R (omega only) or Mann-Whitney on R with R = inf for net growth <= 0 (five factors)",
+  "model": "patients' dish killing off by f relative to controls; washed f = d_pf * d_other, own_pf f = d_other (fluid component carried)",
+  "result": "two_condition",
+  "solver": {
+    "atol": 1e-06,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-06
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

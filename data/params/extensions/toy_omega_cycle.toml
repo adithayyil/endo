@@ -1,0 +1,24 @@
+# Phase 4 gate: toy cycle modulation of clearance, omega(t) = omega * (1 + a_omega*s(t)).
+# These are method-test placeholders (basis = "toy"), not sourced and not claims.
+
+[a_omega]
+description = "relative amplitude of the clearance modulation"
+value = 0.5
+lo = 0.01
+hi = 0.9
+source = "toy value for the phase 4 identifiability gate"
+borrowed = false
+todo = false
+basis = "toy"
+note = "a_omega < 1 keeps omega(t) positive; truth for the gate is 0.5"
+
+[est_peak]
+description = "time of peak clearance in the cyclic run (days)"
+value = 15.0
+lo = 15.0
+hi = 15.0
+source = "toy: cycle day 13 after the menses peak at t = 2 (late follicular)"
+borrowed = false
+todo = false
+basis = "toy"
+note = "fixed, not estimated"

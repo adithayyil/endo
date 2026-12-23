@@ -1,0 +1,24 @@
+{
+  "assumption": "dish killing = in vivo omega / kappa; neither arm carries M2 support at the donor's level; donor densities known; confirmation in the disease regime rests on the flagged mac arm",
+  "donor_model": "ln omega ~ N(group, sd^2) through the model steady state; optional independent log-normal factors on NK and M1 density, growth and deltaE (same sd); donors with net growth <= 0 dropped",
+  "env_path": "unknown",
+  "error_model": "log-normal sd sigma per replicate rate, geometric mean",
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "9971912c14a155baf3ed19265b7705390a22a586",
+  "group_test": "two-sided Welch t on per-donor ln R, alpha 0.05",
+  "result": "ratio",
+  "rule": "reject reduced clearance if one-sided 95% LB of (r_nk + r_mac)/(growth - deltaE) > 1; confirm if UB < 1 (delta method)",
+  "solver": {
+    "atol": 1e-06,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-06
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

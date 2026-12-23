@@ -796,44 +796,104 @@ def sens_sobol(
 # -------------------------------------------------------------------------- ident
 
 IdentCfgOpt = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
-ScenarioOpt = Annotated[str, typer.Option(help="scenario name in the ident config")]
+StudyOpt = Annotated[str, typer.Option(help="study name in the ident config")]
 DEFAULT_IDENT = Path("results/ident")
+Run = tuple[str, str, str]  # (variant, truth, scenario)
 
 
-def _ident_problem(config: Path, scenario: str, params: Path) -> tuple[Any, Any, Any]:
+def _ident_raw(config: Path) -> dict[str, Any]:
     import tomllib
 
+    return tomllib.loads(config.read_text())
+
+
+def _study_runs(raw: dict[str, Any], study: str) -> list[Run]:
+    try:
+        runs = raw["ident"]["studies"][study]["runs"]
+    except KeyError as exc:
+        raise typer.BadParameter(f"no study {study!r} in the ident config") from exc
+    return [(str(v), str(t), str(sc)) for v, t, sc in runs]
+
+
+def _run_dir(out: Path, run: Run) -> Path:
+    return out.joinpath(*run)
+
+
+def _ident_problem(raw: dict[str, Any], run: Run, params: Path) -> tuple[Any, Any]:
+    """Problem and log10 truth vector for one (variant, truth, scenario) run."""
     import numpy as np
 
     from ode import identifiability as idf
     from ode import repro
     from ode import sensitivity as sa
 
-    raw = tomllib.loads(config.read_text())
+    variant, truth_name, scenario = run
     c = raw["ident"]
+    v = c["variants"][variant]
     sc = c["scenarios"][scenario]
-    pset = params_mod.load(params)
-    fs = sa.factors(pset, sa.load_config(Path(c["sens_config"])), c["params"])
+    base_pset = params_mod.load(params)
+    pset = base_pset
+    values = repro.values_for(base_pset)
+    if "params_file" in v:
+        ext = params_mod.load(Path(v["params_file"]))
+        pset = params_mod.merge(base_pset, ext)
+        values.update({n: p.value for n, p in ext.params.items()})
+    values.update({k: float(x) for k, x in c["truths"][truth_name].items()})
+    names = [*c["params"], *v.get("estimate", [])]
+    fs = sa.factors(pset, sa.load_config(Path(c["sens_config"])), names)
     obs = idf.Observation(
         states=tuple(sc["states"]), times=tuple(sc["times"]), sigma=float(c["sigma"])
     )
-    base = repro.values_for(pset)
-    truth = np.array([math.log10(base[f.name]) for f in fs])
-    data = idf.simulate(base, obs)
+    truth = np.array([math.log10(values[f.name]) for f in fs])
+    lo = np.array([math.log10(f.lo) for f in fs])
+    hi = np.array([math.log10(f.hi) for f in fs])
+    if np.any(truth < lo) or np.any(truth > hi):
+        raise typer.BadParameter(f"truth outside profile bounds for run {run}")
+    from ode import design
+
+    arms = tuple(design.ARMS[a] for a in sc.get("assays", []))
     prob = idf.Problem(
         names=tuple(f.name for f in fs),
-        lo=np.array([math.log10(f.lo) for f in fs]),
-        hi=np.array([math.log10(f.hi) for f in fs]),
-        base=base,
+        lo=lo,
+        hi=hi,
+        base=values,
         obs=obs,
-        data=data,
+        data=idf.simulate(values, obs, variant),
+        variant=variant,
+        assays=arms,
+        # Data from a possibly miscalibrated dish (scenario `kappa`); the fit assumes
+        # kappa = 1, as an analyst without a calibration would.
+        assay_data=design.readouts(arms, values, sc.get("kappa")),
     )
-    return prob, truth, raw
+    return prob, truth
 
 
-@ident_app.command("profile")
-def ident_profile(
-    scenario: ScenarioOpt = "immune",
+def _study_profiled(raw: dict[str, Any], study: str) -> list[str] | None:
+    """Parameters a study profiles (``profile = [...]``); None means all."""
+    only = raw["ident"]["studies"][study].get("profile")
+    return None if only is None else [str(x) for x in only]
+
+
+TimeOpt = Annotated[
+    str | None, typer.Option(help="override the slurm time limit, e.g. 03:00:00")
+]
+
+
+def _study_pairs(
+    raw: dict[str, Any], runs: list[Run], params: Path, only: list[str] | None = None
+) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for r, run in enumerate(runs):
+        prob, _ = _ident_problem(raw, run, params)
+        out.extend(
+            (r, j) for j, n in enumerate(prob.names) if only is None or n in only
+        )
+    return out
+
+
+@ident_app.command("study")
+def ident_study(
+    study: StudyOpt = "round2",
     config: IdentCfgOpt = Path("configs/ident.toml"),
     backend: BackendOpt = "slurm",
     workers: Annotated[int | None, typer.Option()] = None,
@@ -841,123 +901,1091 @@ def ident_profile(
     remote_dir: RemoteOpt = "endo",
     out: OutOpt = DEFAULT_IDENT,
     params: ParamsOpt = DEFAULT_PARAMS,
+    max_tasks: Annotated[
+        int | None, typer.Option(help="cap array size (e.g. other jobs queued)")
+    ] = None,
+    time: TimeOpt = None,
 ) -> None:
-    """Profile every parameter (one slurm task each), then classify and plot."""
-    prob, _, _ = _ident_problem(config, scenario, params)
-    run = out / scenario
-    common = f"--scenario {scenario} --config {config} --out {out} --params {params}"
+    """Profile every parameter of every run in a study, then classify and plot."""
+    import dataclasses
+
+    raw = _ident_raw(config)
+    runs = _study_runs(raw, study)
+    pairs = _study_pairs(raw, runs, params, _study_profiled(raw, study))
+    common = f"--study {study} --config {config} --out {out} --params {params}"
     if backend == "local":
-        for j in range(len(prob.names)):
-            ident_profile_one(
-                j, scenario, config, out, params, workers or os.cpu_count()
-            )
-        ident_collect(scenario, config, out, params)
+        ident_task(0, 1, study, config, out, params, workers or os.cpu_count())
+        ident_collect(study, config, out, params)
         return
     if backend != "slurm":
         raise typer.BadParameter("backend must be local or slurm")
     from ode.backends import slurm
 
     s, workdir = _slurm_prepare(slurm_config, remote_dir)
+    if time is not None:
+        s = dataclasses.replace(s, time=time)
+    cap = (s.max_submit - 1) if s.max_submit else len(pairs)
+    if max_tasks is not None:
+        cap = min(cap, max_tasks)
+    per = math.ceil(len(pairs) / max(1, cap))
+    n_tasks = math.ceil(len(pairs) / per)
+    console.print(f"{len(runs)} runs, {len(pairs)} profiles -> {n_tasks} tasks")
     _slurm_run(
         s,
         workdir,
-        name=f"ident-{scenario}",
-        n_tasks=len(prob.names),
-        chunk_command=f'ident profile-one {common} --index "$SLURM_ARRAY_TASK_ID"',
+        name=f"ident-{study}",
+        n_tasks=n_tasks,
+        chunk_command=(
+            f'ident task {common} --task "$SLURM_ARRAY_TASK_ID" --n-tasks {n_tasks}'
+        ),
         collect_command=f"ident collect {common}",
-        log_dir=f"{run}/logs",
+        log_dir=f"{out}/logs-{study}",
     )
-    slurm.sync_back(s.host, f"{workdir}/{run}", run)
-    summary = (run / "ident.json").read_text()
-    import json
-
-    for name, r in json.loads(summary)["parameters"].items():
-        console.print(
-            f"{name:7s} {r['class']:20s} 95% CI x{r['ci_fold']:.3g} "
-            f"(log10 {r['ci'][0]:.2f}..{r['ci'][1]:.2f}, truth {r['truth']:.2f})"
-        )
+    for run in runs:
+        slurm.sync_back(s.host, f"{workdir}/{_run_dir(out, run)}", _run_dir(out, run))
+    ident_table(study, config, out)
 
 
-@ident_app.command("profile-one", hidden=True)
-def ident_profile_one(
-    index: Annotated[int, typer.Option()],
-    scenario: ScenarioOpt = "immune",
+@ident_app.command("task", hidden=True)
+def ident_task(
+    task: Annotated[int, typer.Option()],
+    n_tasks: Annotated[int, typer.Option()],
+    study: StudyOpt = "round2",
     config: IdentCfgOpt = Path("configs/ident.toml"),
     out: OutOpt = DEFAULT_IDENT,
     params: ParamsOpt = DEFAULT_PARAMS,
     workers: Annotated[int | None, typer.Option()] = None,
 ) -> None:
-    """Profile parameter ``index`` (run by slurm array tasks)."""
+    """Profile the (run, parameter) pairs assigned to one slurm task."""
     import numpy as np
 
     from ode import identifiability as idf
 
-    prob, truth, raw = _ident_problem(config, scenario, params)
+    raw = _ident_raw(config)
+    runs = _study_runs(raw, study)
+    pairs = _study_pairs(raw, runs, params, _study_profiled(raw, study))[task::n_tasks]
     n_workers = workers or int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
-    pts = idf.profile(prob, index, truth, int(raw["ident"]["n_points"]), n_workers)
-    run = out / scenario
-    run.mkdir(parents=True, exist_ok=True)
-    np.savez(
-        run / f"profile-{prob.names[index]}.npz",
-        x=np.array([p.x for p in pts]),
-        nll=np.array([p.nll for p in pts]),
-        theta=np.array([p.theta for p in pts]),
-        nfev=np.array([p.nfev for p in pts]),
-        names=np.array(prob.names),
-    )
-    console.print(f"profiled {prob.names[index]}: {len(pts)} points")
+    n_points = int(raw["ident"]["n_points"])
+    for r, j in pairs:
+        prob, truth = _ident_problem(raw, runs[r], params)
+        pts = idf.profile(prob, j, truth, n_points, n_workers)
+        d = _run_dir(out, runs[r])
+        d.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            d / f"profile-{prob.names[j]}.npz",
+            x=np.array([p.x for p in pts]),
+            nll=np.array([p.nll for p in pts]),
+            theta=np.array([p.theta for p in pts]),
+            nfev=np.array([p.nfev for p in pts]),
+            names=np.array(prob.names),
+            sigma=np.array(prob.obs.sigma),
+        )
+        console.print(f"{'/'.join(runs[r])}: profiled {prob.names[j]}")
 
 
 @ident_app.command("collect", hidden=True)
 def ident_collect(
-    scenario: ScenarioOpt = "immune",
+    study: StudyOpt = "round2",
     config: IdentCfgOpt = Path("configs/ident.toml"),
     out: OutOpt = DEFAULT_IDENT,
     params: ParamsOpt = DEFAULT_PARAMS,
 ) -> None:
-    """Classify each profile, write ident.json, the figure and the manifest."""
+    """Classify each run's profiles at every sigma; write ident.json and figures."""
     import json
 
     import numpy as np
 
     from ode import identifiability as idf
-    from ode import plots
+    from ode import plots, repro
 
-    prob, truth, raw = _ident_problem(config, scenario, params)
-    run = out / scenario
-    profiles: dict[str, list[Any]] = {}
-    table: dict[str, Any] = {}
-    for j, name in enumerate(prob.names):
-        with np.load(run / f"profile-{name}.npz") as d:
-            pts = [
-                idf.ProfilePoint(float(x), float(v), t, int(n))
-                for x, v, t, n in zip(
-                    d["x"], d["nll"], d["theta"], d["nfev"], strict=True
-                )
-            ]
-        profiles[name] = pts
-        ci = idf.confidence_interval(pts)
-        table[name] = {
-            "class": idf.classify(pts, float(truth[j])),
-            "truth": float(truth[j]),
-            "ci": list(ci),
-            "ci_fold": idf.fold_width(ci),
-            "bounds": [float(prob.lo[j]), float(prob.hi[j])],
-            "max_nfev": int(max(p.nfev for p in pts)),
-            "spikes": idf.spikes(pts),
-        }
-    plots.profiles(profiles, truth, prob, run / "profiles.png", scenario)
-    (run / "ident.json").write_text(
-        json.dumps({"scenario": scenario, "parameters": table}, indent=2) + "\n"
+    raw = _ident_raw(config)
+    c = raw["ident"]
+    sigmas = [float(x) for x in c.get("sigmas", [c["sigma"]])]
+    for run in _study_runs(raw, study):
+        prob, truth = _ident_problem(raw, run, params)
+        d = _run_dir(out, run)
+        profs: dict[str, list[Any]] = {}
+        fitted_sigma = float(c["sigma"])
+        only = _study_profiled(raw, study)
+        names = [n for n in prob.names if only is None or n in only]
+        for name in names:
+            with np.load(d / f"profile-{name}.npz") as z:
+                if "sigma" in z.files:
+                    fitted_sigma = float(z["sigma"])
+                profs[name] = [
+                    idf.ProfilePoint(float(x), float(v), t, int(n))
+                    for x, v, t, n in zip(
+                        z["x"], z["nll"], z["theta"], z["nfev"], strict=True
+                    )
+                ]
+        crit = repro.low_ea_criterion(
+            repro.as_state(repro.run_point(prob.base).const_median), prob.base
+        )
+        table: dict[str, Any] = {}
+        for sg in sigmas:
+            rows: dict[str, Any] = {}
+            for name in names:
+                j = prob.names.index(name)
+                pts = idf.rescale(profs[name], fitted_sigma, sg)
+                ci = idf.confidence_interval(pts)
+                rows[name] = {
+                    "class": idf.classify(pts, float(truth[j])),
+                    "truth": float(truth[j]),
+                    "ci": list(ci),
+                    "ci_fold": idf.fold_width(ci),
+                    "bounds": [float(prob.lo[j]), float(prob.hi[j])],
+                    "spikes": idf.spikes(pts),
+                }
+            table[f"{sg:g}"] = rows
+        plots.profiles(profs, truth, prob, d / "profiles.png", "/".join(run))
+        (d / "ident.json").write_text(
+            json.dumps(
+                {
+                    "run": list(run),
+                    "fitted_sigma": fitted_sigma,
+                    "truth_low_ea": crit.low_ea,
+                    "truth_growth": crit.growth,
+                    "truth_clearance": crit.clearance,
+                    "by_sigma": table,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        _sens_manifest(
+            d,
+            "ident",
+            {
+                "config": raw,
+                "run": list(run),
+                "threshold": idf.THRESHOLD,
+                "fit_solver": idf.FIT_SOLVER.as_dict(),
+                "slurm_job": os.environ.get("SLURM_JOB_ID"),
+            },
+        )
+        console.print(f"collected {'/'.join(run)}")
+
+
+_SHORT = {
+    "identifiable": "ID",
+    "weakly identifiable": "weak",
+    "non-identifiable": "NON",
+}
+
+
+@ident_app.command("table")
+def ident_table(
+    study: StudyOpt = "round2",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+) -> None:
+    """Print class and 95% CI width (x fold) per parameter, run and sigma."""
+    import json
+
+    raw = _ident_raw(config)
+    for run in _study_runs(raw, study):
+        r = json.loads((_run_dir(out, run) / "ident.json").read_text())
+        state = "low EA" if r["truth_low_ea"] else "disease"
+        console.print(f"[bold]{'/'.join(run)}[/] (truth: {state})")
+        sig = list(r["by_sigma"])
+        console.print("  param    " + "".join(f"sigma={s:<14s}" for s in sig))
+        for name in r["by_sigma"][sig[0]]:
+            cells: list[str] = []
+            for s in sig:
+                e = r["by_sigma"][s][name]
+                mark = "*" if e["spikes"] else " "
+                cells.append(f"{_SHORT[e['class']]:4s} x{e['ci_fold']:<7.3g}{mark}  ")
+            console.print(f"  {name:8s} " + "".join(cells), highlight=False)
+
+
+# ---------------------------------------------------------------- ident multistart
+
+ParamNameOpt = Annotated[str, typer.Option("--param", help="profiled parameter")]
+StartsOpt = Annotated[int, typer.Option(help="random starts per profile point")]
+
+
+def _ms_pairs(
+    raw: dict[str, Any], runs: list[Run], out: Path, param: str
+) -> list[tuple[int, int]]:
+    """(run index, profile point index) for every point of the existing profiles."""
+    import numpy as np
+
+    pairs: list[tuple[int, int]] = []
+    for r, run in enumerate(runs):
+        with np.load(_run_dir(out, run) / f"profile-{param}.npz") as z:
+            pairs.extend((r, k) for k in range(len(z["x"])))
+    return pairs
+
+
+def _ms_dir(out: Path, run: Run, param: str) -> Path:
+    return _run_dir(out, run) / f"multistart-{param}"
+
+
+def _ms_todo(out: Path, study: str, param: str) -> Path:
+    """Fixed list of (run, point) pairs to fit, written at submit time so that every
+    array task splits the same list, however late it starts."""
+    return out / f"ms-todo-{study}-{param}.json"
+
+
+def _ms_missing(
+    raw: dict[str, Any], runs: list[Run], out: Path, param: str
+) -> list[tuple[int, int]]:
+    return [
+        (r, k)
+        for r, k in _ms_pairs(raw, runs, out, param)
+        if not (_ms_dir(out, runs[r], param) / f"point-{k:02d}.npz").exists()
+    ]
+
+
+@ident_app.command("multistart")
+def ident_multistart(
+    study: StudyOpt = "multistart",
+    param: ParamNameOpt = "omega",
+    starts: StartsOpt = 4,
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    backend: BackendOpt = "slurm",
+    workers: Annotated[int | None, typer.Option()] = None,
+    slurm_config: SlurmCfgOpt = Path("configs/vel.toml"),
+    remote_dir: RemoteOpt = "endo",
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    time: TimeOpt = None,
+) -> None:
+    """Re-fit every profile point of ``param`` from random starts; check verdicts.
+
+    Resumable: points already fitted (here or, for slurm, on the cluster) are kept and
+    only the missing ones are submitted.
+    """
+    import dataclasses
+    import json
+
+    raw = _ident_raw(config)
+    runs = _study_runs(raw, study)
+    common = (
+        f"--study {study} --param {param} --starts {starts} --config {config} "
+        f"--out {out} --params {params}"
     )
+    if backend == "local":
+        _ms_todo(out, study, param).write_text(
+            json.dumps(_ms_missing(raw, runs, out, param)) + "\n"
+        )
+        ident_ms_task(0, 1, study, param, starts, config, out, params,
+                      workers or os.cpu_count())  # fmt: skip
+        ident_ms_collect(study, param, config, out, params)
+        return
+    if backend != "slurm":
+        raise typer.BadParameter("backend must be local or slurm")
+    from ode.backends import slurm
+
+    s, workdir = _slurm_prepare(slurm_config, remote_dir)
+    if time is not None:
+        s = dataclasses.replace(s, time=time)
+    for run in runs:  # pick up points a previous (e.g. timed-out) array finished
+        remote_ms = f"{workdir}/{_ms_dir(out, run, param)}"
+        slurm.remote(s.host, f"mkdir -p {remote_ms}")
+        slurm.sync_back(s.host, remote_ms, _ms_dir(out, run, param))
+    pairs = _ms_missing(raw, runs, out, param)
+    todo = _ms_todo(out, study, param)
+    todo.parent.mkdir(parents=True, exist_ok=True)
+    todo.write_text(json.dumps(pairs) + "\n")
+    slurm.push(s.host, out, f"{workdir}/{out}")  # profiles and the todo list
+    if not pairs:
+        console.print("every point already fitted")
+        ident_ms_collect(study, param, config, out, params)
+        ident_ms_report(study, param, config, out)
+        return
+    cap = (s.max_submit - 1) if s.max_submit else len(pairs)
+    per = math.ceil(len(pairs) / max(1, cap))
+    n_tasks = math.ceil(len(pairs) / per)
+    console.print(
+        f"{len(runs)} runs, {len(pairs)} points x {starts} starts -> {n_tasks} tasks"
+    )
+    _slurm_run(
+        s,
+        workdir,
+        name=f"ms-{study}",
+        n_tasks=n_tasks,
+        chunk_command=(
+            f'ident ms-task {common} --task "$SLURM_ARRAY_TASK_ID" --n-tasks {n_tasks}'
+        ),
+        collect_command=f"ident ms-collect {common}",
+        log_dir=f"{out}/logs-ms-{study}",
+    )
+    for run in runs:
+        slurm.sync_back(s.host, f"{workdir}/{_run_dir(out, run)}", _run_dir(out, run))
+    ident_ms_report(study, param, config, out)
+
+
+@ident_app.command("ms-task", hidden=True)
+def ident_ms_task(
+    task: Annotated[int, typer.Option()],
+    n_tasks: Annotated[int, typer.Option()],
+    study: StudyOpt = "multistart",
+    param: ParamNameOpt = "omega",
+    starts: StartsOpt = 4,
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    workers: Annotated[int | None, typer.Option()] = None,
+) -> None:
+    import json
+
+    import numpy as np
+
+    from ode import identifiability as idf
+
+    raw = _ident_raw(config)
+    runs = _study_runs(raw, study)
+    n_workers = workers or int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+    todo = [
+        (int(r), int(k)) for r, k in json.loads(_ms_todo(out, study, param).read_text())
+    ]
+    for r, k in todo[task::n_tasks]:
+        prob, truth = _ident_problem(raw, runs[r], params)
+        j = prob.names.index(param)
+        with np.load(_run_dir(out, runs[r]) / f"profile-{param}.npz") as z:
+            x = float(z["x"][k])
+        seed = 1_000_003 * (r + 1) + k  # reproducible, distinct per run and point
+        pts = idf.multistart_point(prob, j, x, truth, starts, seed, n_workers)
+        d = _ms_dir(out, runs[r], param)
+        d.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            d / f"point-{k:02d}.npz",
+            x=np.array(x),
+            nll=np.array([p.nll for p in pts]),
+            theta=np.array([p.theta for p in pts]),
+            nfev=np.array([p.nfev for p in pts]),
+            seed=np.array(seed),
+        )
+        console.print(
+            f"{'/'.join(runs[r])} point {k}: best {min(p.nll for p in pts):.3g}"
+        )
+
+
+@ident_app.command("ms-collect", hidden=True)
+def ident_ms_collect(
+    study: StudyOpt = "multistart",
+    param: ParamNameOpt = "omega",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    starts: StartsOpt = 4,
+) -> None:
+    """Merge truth-start and random-start optima; classify; check every verdict."""
+    import json
+
+    import numpy as np
+
+    from ode import identifiability as idf
+    from ode import repro
+
+    _ = starts
+    raw = _ident_raw(config)
+    sigmas = [float(x) for x in raw["ident"].get("sigmas", [raw["ident"]["sigma"]])]
+    for run in _study_runs(raw, study):
+        prob, truth = _ident_problem(raw, run, params)
+        j = prob.names.index(param)
+        d = _run_dir(out, run)
+        optima: list[tuple[int, Any]] = []  # (point index, ProfilePoint)
+        with np.load(d / f"profile-{param}.npz") as z:
+            xs = [float(x) for x in z["x"]]
+            fitted_sigma = float(z["sigma"]) if "sigma" in z.files else 0.2
+            for k in range(len(xs)):
+                optima.append(
+                    (k, idf.ProfilePoint(xs[k], float(z["nll"][k]), z["theta"][k], 0))
+                )
+        for k in range(len(xs)):
+            f = _ms_dir(out, run, param) / f"point-{k:02d}.npz"
+            with np.load(f) as z:
+                for v, th in zip(z["nll"], z["theta"], strict=True):
+                    optima.append((k, idf.ProfilePoint(xs[k], float(v), th, 0)))
+        best = [min((p for kk, p in optima if kk == k), key=lambda p: p.nll)
+                for k in range(len(xs))]  # fmt: skip
+        nll_min = min(p.nll for p in best)
+        old_best = [p for _, p in optima[: len(xs)]]
+        improved = sum(
+            1 for b, o in zip(best, old_best, strict=True) if b.nll < o.nll - 1e-3
+        )
+        result: dict[str, Any] = {
+            "run": list(run),
+            "param": param,
+            "points": len(xs),
+            "optima": len(optima),
+            "improved_points": improved,
+            "by_sigma": {},
+        }
+        for sg in sigmas:
+            k2 = (fitted_sigma / sg) ** 2
+            verdicts: dict[str, int] = {}
+            accepted = 0
+            for _, p in optima:
+                if (p.nll - nll_min) * k2 > idf.THRESHOLD:
+                    continue
+                accepted += 1
+                v = prob.values(np.asarray(p.theta, dtype=np.float64), {})
+                low = repro.run_point(v).criterion.low_ea
+                key = "low EA" if low else "disease"
+                verdicts[key] = verdicts.get(key, 0) + 1
+            pts = idf.rescale(best, fitted_sigma, sg)
+            ci = idf.confidence_interval(pts)
+            result["by_sigma"][f"{sg:g}"] = {
+                "class": idf.classify(pts, float(truth[j])),
+                "ci": list(ci),
+                "ci_fold": idf.fold_width(ci),
+                "spikes": idf.spikes(pts),
+                "accepted_optima": accepted,
+                "verdicts": verdicts,
+            }
+        (d / f"multistart-{param}.json").write_text(json.dumps(result, indent=2) + "\n")
+        console.print(f"collected multistart {'/'.join(run)}")
+
+
+@ident_app.command("ms-report")
+def ident_ms_report(
+    study: StudyOpt = "multistart",
+    param: ParamNameOpt = "omega",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_IDENT,
+) -> None:
+    """Print, per run and sigma: class, CI fold and the verdicts of all fits."""
+    import json
+
+    raw = _ident_raw(config)
+    for run in _study_runs(raw, study):
+        r = json.loads((_run_dir(out, run) / f"multistart-{param}.json").read_text())
+        console.print(
+            f"[bold]{'/'.join(run)}[/]: {r['optima']} optima, "
+            f"{r['improved_points']}/{r['points']} points improved by multistart"
+        )
+        for sg, e in r["by_sigma"].items():
+            console.print(
+                f"  sigma={sg:<4s} {_SHORT[e['class']]:4s} x{e['ci_fold']:<7.3g} "
+                f"accepted {e['accepted_optima']:3d}  verdicts {e['verdicts']}",
+                highlight=False,
+            )
+
+
+# ------------------------------------------------------------------------- design
+
+design_app = typer.Typer(
+    help="Experiment design: which data could separate omega.", no_args_is_help=True
+)
+app.add_typer(design_app, name="design")
+DEFAULT_DESIGN = Path("results/design")
+TruthsOpt = Annotated[str, typer.Option(help="comma-separated truth names")]
+
+
+def _design_base(raw: dict[str, Any], truth: str, params: Path) -> tuple[Any, Any]:
+    """immune_ef problem at ``truth`` (base model) and its log10 truth vector."""
+    return _ident_problem(raw, ("base", truth, "immune_ef"), params)
+
+
+@design_app.command("structural")
+def design_structural(
+    truths: TruthsOpt = "default,disease",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_DESIGN,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Noise-free local structural identifiability (sensitivity rank) per design."""
+    import dataclasses
+    import json
+
+    import numpy as np
+
+    from ode import design
+    from ode import identifiability as idf
+
+    raw = _ident_raw(config)
+    report: dict[str, Any] = {}
+    for truth_name in truths.split(","):
+        prob, truth = _design_base(raw, truth_name, params)
+        names = list(prob.names)
+        vivo: dict[str, Any] = {}
+        for label, states, times in (
+            ("immune (4 days)", ("M0", "M1", "M2", "K0", "KA"), prob.obs.times),
+            ("immune+EF (4 days)", prob.obs.states, prob.obs.times),
+            (
+                "immune+EF (28 daily)",
+                prob.obs.states,
+                tuple(308.0 + d for d in range(28)),
+            ),
+        ):
+            pr = dataclasses.replace(
+                prob, obs=dataclasses.replace(prob.obs, states=states, times=times)
+            )
+            vivo[label] = idf.sensitivity_matrix(pr, truth)
+        rows: dict[str, Any] = {}
+        designs: list[tuple[str, Any]] = [(k, v) for k, v in vivo.items()]
+        for arms in design.designs():
+            A = design.assay_jacobian([design.ARMS[a] for a in arms], prob.base, names)
+            designs.append(
+                (f"immune+EF (4 days) + {'+'.join(arms)}",
+                 np.vstack([vivo["immune+EF (4 days)"], A]))
+            )  # fmt: skip
+        for label, S in designs:
+            res = design.sensitivity_rank(S, names)
+            top = np.argsort(-np.abs(res.null_vector))[:3]
+            rows[label] = {
+                "rank": res.rank,
+                "n_params": len(names),
+                "identifiable": res.identifiable,
+                "sv_min_over_max": float(
+                    res.singular_values[-1] / res.singular_values[0]
+                ),
+                "weakest_direction": {
+                    names[i]: round(float(res.null_vector[i]), 3) for i in top
+                },
+            }
+            console.print(
+                f"{truth_name:8s} {label:36s} rank {res.rank}/{len(names)}  "
+                f"omega {'yes' if res.identifiable['omega'] else 'NO '}  "
+                f"deltaE {'yes' if res.identifiable['deltaE'] else 'NO '}  "
+                f"gamma {'yes' if res.identifiable['gamma'] else 'NO '}  "
+                f"svmin/svmax {rows[label]['sv_min_over_max']:.1e}",
+                highlight=False,
+            )
+        report[truth_name] = rows
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "structural.json").write_text(json.dumps(report, indent=2) + "\n")
     _sens_manifest(
-        run,
-        "ident",
+        out,
+        "structural",
         {
-            "config": raw,
-            "scenario": scenario,
-            "threshold": idf.THRESHOLD,
-            "fit_solver": idf.FIT_SOLVER.as_dict(),
-            "slurm_job": os.environ.get("SLURM_JOB_ID"),
+            "method": "numerical sensitivity rank at the truth, noise-free",
+            "solver": idf.STRUCT_SOLVER.as_dict(),
+            "fd_step_log10": 1e-3,
+            "rank_rtol": 1e-7,
+            "assumption": "in vitro killing = in vivo omega; culture death = deltaE",
         },
     )
+
+
+@design_app.command("assays")
+def design_assays(
+    truths: TruthsOpt = "default,disease",
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_DESIGN,
+    params: ParamsOpt = DEFAULT_PARAMS,
+) -> None:
+    """Exact assay-only profiles of omega for every arm subset and sigma."""
+    import json
+
+    from ode import design
+    from ode import identifiability as idf
+
+    raw = _ident_raw(config)
+    sigmas = [float(x) for x in raw["ident"]["sigmas"]]
+    report: dict[str, Any] = {}
+    for truth_name in truths.split(","):
+        prob, truth = _design_base(raw, truth_name, params)
+        bounds = {
+            n: (float(prob.lo[i]), float(prob.hi[i])) for i, n in enumerate(prob.names)
+        }
+        j = prob.names.index("omega")
+        rows: dict[str, Any] = {}
+        for arms in design.designs():
+            label = "+".join(arms)
+            rows[label] = {}
+            ap = design.assay_only_profile(
+                [design.ARMS[a] for a in arms], prob.base, bounds, sigmas[0]
+            )
+            pts = [
+                idf.ProfilePoint(float(x), float(v), truth, 0)
+                for x, v in zip(ap.x, ap.nll, strict=True)
+            ]
+            cells: list[str] = []
+            for sg in sigmas:
+                q = idf.rescale(pts, sigmas[0], sg)
+                ci = idf.confidence_interval(q)
+                cls = idf.classify(q, float(truth[j]))
+                rows[label][f"{sg:g}"] = {
+                    "class": cls,
+                    "ci": list(ci),
+                    "ci_fold": idf.fold_width(ci),
+                }
+                cells.append(f"{_SHORT[cls]:4s} x{idf.fold_width(ci):<7.3g}")
+            console.print(
+                f"{truth_name:8s} {label:24s} " + "  ".join(cells), highlight=False
+            )
+        report[truth_name] = rows
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "assays.json").write_text(
+        json.dumps(
+            {"sigmas": sigmas, "feasibility": design.FEASIBILITY, "results": report},
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+@design_app.command("ratio")
+def design_ratio(
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_DESIGN,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    taus: Annotated[str, typer.Option(help="between-donor sd of ln omega")] = (
+        "0.2,0.5,1.0"
+    ),
+    power: Annotated[float, typer.Option()] = 0.8,
+    d_kappa: Annotated[
+        str, typer.Option(help="group-differential kappa factors d")
+    ] = "1,1.05,1.1,1.2,1.3,1.5,2,3,5",
+    donors: Annotated[
+        str, typer.Option(help="donors per group for the differential-kappa grid")
+    ] = "9,20,28,40",
+    kappa_sigma: Annotated[
+        float, typer.Option(help="assay error for the differential-kappa grid")
+    ] = 0.2,
+) -> None:
+    """Per-donor ratio rule (nk + mac killing over net growth) and donor power."""
+    import json
+
+    import numpy as np
+
+    from ode import design, ratio, repro
+
+    raw = _ident_raw(config)
+    sigmas = [float(x) for x in raw["ident"]["sigmas"]]
+    base = repro.values_for(params_mod.load(params))
+    groups = {
+        t: math.log(float(raw["ident"]["truths"][t].get("omega", base["omega"])))
+        for t in ("default", "disease")
+    }
+    sg_keys = [f"{sg:g}" for sg in sigmas]
+    report: dict[str, Any] = {"sigmas": sigmas, "power": power, "truths": {}}
+    rs: dict[str, Any] = {}
+    for t, lw in groups.items():
+        r = ratio.rates({**base, "omega": math.exp(lw)})
+        rs[t] = r
+        report["truths"][t] = {
+            "log10_omega": lw / math.log(10),
+            "r_nk": r.r_nk,
+            "r_mac": r.r_mac,
+            "net_growth": r.g,
+            "R": r.ratio,
+            "R_nk_only": r.r_nk / r.g,
+        }
+        console.print(
+            f"{t:8s} r_nk {r.r_nk:.3g}  r_mac {r.r_mac:.3g}  g {r.g:.3g}  "
+            f"R {r.ratio:.3f}  (nk-only R {r.r_nk / r.g:.3g})",
+            highlight=False,
+        )
+
+    def reps(r: Any, direction: str, **kw: Any) -> dict[str, Any]:
+        return {
+            k: {
+                "replicates": ratio.replicates_needed(
+                    r, sg, power, direction=direction, **kw
+                ),
+                "one_replicate_power": ratio.rule_power(r, sg, 1, direction, **kw),
+            }
+            for k, sg in zip(sg_keys, sigmas, strict=True)
+        }
+
+    def show(label: str, cells: dict[str, Any]) -> None:
+        console.print(
+            f"  {label:44s} replicates "
+            + " / ".join(str(v["replicates"]) for v in cells.values())
+            + "   1-rep power "
+            + " / ".join(f"{v['one_replicate_power']:.2f}" for v in cells.values()),
+            highlight=False,
+        )
+
+    console.print(f"[bold]per-donor rule, replicates per arm for {power:.0%}[/]")
+    rules: dict[str, Any] = {
+        "reject_default": reps(rs["default"], "reject"),
+        "reject_default_nk_only": reps(rs["default"], "reject", nk_only=True),
+        "confirm_disease_kappa_mac_1": reps(rs["disease"], "confirm"),
+        "confirm_disease_kappa_mac_3": reps(rs["disease"], "confirm", kappa_mac=3.0),
+        "confirm_disease_nk_only": reps(rs["disease"], "confirm", nk_only=True),
+    }
+    for k, v in rules.items():
+        show(k, v)
+    report["rules"] = rules
+    n_rep = {k: rules["reject_default"][k]["replicates"] or 1 for k in sg_keys}
+
+    grid = np.round(np.arange(-7.2, -3.6 + 1e-9, 0.05), 3)
+    c = ratio.curve(base, grid.tolist())
+    # threshold donor (R = 1 at the verdict threshold) for size checks
+    i_c = int(np.argmin(np.abs(np.log((c.r_nk + c.r_mac) / c.g))))
+    at_edge = ratio.Rates(float(c.r_nk[i_c]), float(c.r_mac[i_c]), float(c.g[i_c]))
+    fc_full = {
+        k: ratio.rule_power(at_edge, sg, n_rep[k], "confirm")
+        for k, sg in zip(sg_keys, sigmas, strict=True)
+    }
+    fc_nk = {
+        k: ratio.rule_power(at_edge, sg, n_rep[k], "confirm", nk_only=True)
+        for k, sg in zip(sg_keys, sigmas, strict=True)
+    }
+    report["false_confirm_at_threshold"] = {
+        "log10_omega": float(grid[i_c]),
+        "R": at_edge.ratio,
+        "full": fc_full,
+        "nk_only": fc_nk,
+    }
+    console.print(
+        f"  false confirmation at R={at_edge.ratio:.2f}: full "
+        + " / ".join(f"{v:.2f}" for v in fc_full.values())
+        + "   nk-only "
+        + " / ".join(f"{v:.2f}" for v in fc_nk.values()),
+        highlight=False,
+    )
+
+    a, b = groups["default"], groups["disease"]
+    report["donors_omega_only_floor"] = {}
+    report["donors_full_spread"] = {}
+    report["nonpositive_growth"] = {}
+    console.print("[bold]donors per group (default vs disease), 80% power[/]")
+    for tau in (float(x) for x in taus.split(",")):
+        floor = {
+            k: ratio.donors_needed(c, a, b, tau, sg, n_rep[k], power)
+            for k, sg in zip(sg_keys, sigmas, strict=True)
+        }
+        sp = ratio.Spread.uniform(tau)
+        # all five factors vary: rank test, donors with net growth <= 0 kept (R = inf)
+        full = {
+            k: ratio.donors_needed(c, a, b, sp, sg, n_rep[k], power, test="mannwhitney")
+            for k, sg in zip(sg_keys, sigmas, strict=True)
+        }
+        drop = {t: ratio.nonpositive_growth(c, groups[t], sp) for t in groups}
+        report["donors_omega_only_floor"][f"{tau:g}"] = floor
+        report["donors_full_spread"][f"{tau:g}"] = full
+        report["nonpositive_growth"][f"{tau:g}"] = drop
+        console.print(
+            f"  sd {tau:g}: omega only, Welch (floor) "
+            + " / ".join(str(v) for v in floor.values())
+            + "   all five factors, Mann-Whitney "
+            + " / ".join(str(v) for v in full.values())
+            + f"   net growth <= 0 (R = inf): {drop['default']:.1%} / "
+            f"{drop['disease']:.1%}",
+            highlight=False,
+        )
+
+    # group-differential calibration, kappa_patient = d * kappa_control (control 1),
+    # with kappa = omega_vivo / omega_dish: d > 1 means the patients' dish
+    # under-reads (contrast inflated), 1/d that it over-reads (contrast eroded).
+    tau_max = max(float(x) for x in taus.split(","))
+    ds = [float(x) for x in d_kappa.split(",")]
+    ns = [int(x) for x in donors.split(",")]
+    kk = f"{kappa_sigma:g}"
+    nr = n_rep.get(kk, 1)
+    models: dict[str, tuple[Any, str]] = {
+        "omega_only_welch": (tau_max, "welch"),
+        "five_factors_mannwhitney": (ratio.Spread.uniform(tau_max), "mannwhitney"),
+    }
+    diff: dict[str, Any] = {
+        "sd": tau_max,
+        "sigma": kappa_sigma,
+        "replicates": nr,
+        "models": {},
+    }
+    for mname, (spread, test) in models.items():
+        console.print(
+            f"[bold]differential kappa, {mname}, sd {tau_max:g}, "
+            f"sigma {kappa_sigma:g}[/]"
+        )
+        rows: dict[str, Any] = {}
+        for nd in ns:
+            cells: dict[str, Any] = {}
+            for d in ds:
+                cells[f"{d:g}"] = {
+                    "power_over_read": ratio.group_power(
+                        c, a, b, spread, kappa_sigma, nr, nd, kappa_b=1 / d, test=test
+                    ),
+                    "power_under_read": ratio.group_power(
+                        c, a, b, spread, kappa_sigma, nr, nd, kappa_b=d, test=test
+                    ),
+                    "false_positive": ratio.group_power(
+                        c, a, a, spread, kappa_sigma, nr, nd, kappa_b=d, test=test
+                    ),
+                }
+            ok_over = [d for d in ds if cells[f"{d:g}"]["power_over_read"] >= power]
+            ok_fp = [d for d in ds if cells[f"{d:g}"]["false_positive"] <= 0.10]
+            rows[str(nd)] = {
+                "by_d": cells,
+                "largest_d_over_read_at_power": max(ok_over) if ok_over else None,
+                "largest_d_under_read_false_positive_le_0.10": max(ok_fp)
+                if ok_fp
+                else None,
+            }
+            console.print(
+                f"  n {nd:>3}: over-read power "
+                + " ".join(f"{v['power_over_read']:.2f}" for v in cells.values())
+                + f"  | largest d {rows[str(nd)]['largest_d_over_read_at_power']}"
+                + "   under-read false positive "
+                + " ".join(f"{v['false_positive']:.2f}" for v in cells.values()),
+                highlight=False,
+            )
+        diff["models"][mname] = rows
+    diff["d"] = ds
+    report["differential_kappa"] = diff
+    report["replicates_used_for_donors"] = n_rep
+    report["conditions"] = design.CONDITIONS
+    report["curve"] = {
+        "log10_omega": grid.tolist(),
+        "R": ((c.r_nk + c.r_mac) / c.g).tolist(),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "ratio.json").write_text(json.dumps(report, indent=2) + "\n")
+    _sens_manifest(
+        out,
+        "ratio",
+        {
+            "rule": "reject reduced clearance if one-sided 95% LB of "
+            "(r_nk + r_mac)/(growth - deltaE) > 1; confirm if UB < 1 (delta method)",
+            "error_model": "log-normal sd sigma per replicate rate, geometric mean",
+            "donor_model": "ln omega ~ N(group, sd^2) through the model steady "
+            "state; optional independent log-normal factors on NK and M1 density, "
+            "growth and deltaE (same sd); donors with net growth <= 0 dropped",
+            "group_test": "two-sided Welch t on per-donor ln R, alpha 0.05",
+            "assumption": "dish killing = in vivo omega / kappa; neither arm "
+            "carries M2 support at the donor's level; donor densities known; "
+            "confirmation in the disease regime rests on the flagged mac arm",
+        },
+    )
+
+
+@design_app.command("two-condition")
+def design_two_condition(
+    config: IdentCfgOpt = Path("configs/ident.toml"),
+    out: OutOpt = DEFAULT_DESIGN,
+    params: ParamsOpt = DEFAULT_PARAMS,
+    d_other: Annotated[
+        str, typer.Option(help="residual group-differential kappa factors")
+    ] = "1,1.2,1.5,2",
+    d_pf: Annotated[
+        float, typer.Option(help="fluid component of group kappa (illustrative)")
+    ] = 2.0,
+    donors: Annotated[str, typer.Option(help="donors per group")] = "20,40",
+    sd: Annotated[float, typer.Option(help="between-donor sd")] = 1.0,
+    sigma: Annotated[float, typer.Option(help="assay error")] = 0.2,
+) -> None:
+    """washed vs own-PF primary readout under group-differential kappa.
+
+    Patients' dish killing is off by a factor f relative to controls. In washed
+    cells f = d_pf * d_other; with the donor's own peritoneal fluid in the dish the
+    fluid component is carried and f = d_other. d_pf acts in the direction of fluid
+    suppression (dish over-reads patients); d_other may act either way.
+    """
+    import json
+
+    import numpy as np
+
+    from ode import ratio, repro
+
+    raw = _ident_raw(config)
+    base = repro.values_for(params_mod.load(params))
+    lw = {
+        t: math.log(float(raw["ident"]["truths"][t].get("omega", base["omega"])))
+        for t in ("default", "disease")
+    }
+    grid = np.round(np.arange(-7.2, -3.6 + 1e-9, 0.05), 3)
+    c = ratio.curve(base, grid.tolist())
+    models: dict[str, tuple[Any, str]] = {
+        "omega_only_welch": (sd, "welch"),
+        "five_factors_mannwhitney": (ratio.Spread.uniform(sd), "mannwhitney"),
+    }
+    ds = [float(x) for x in d_other.split(",")]
+    ns = [int(x) for x in donors.split(",")]
+    report: dict[str, Any] = {
+        "d_pf": d_pf,
+        "sd": sd,
+        "sigma": sigma,
+        "replicates": 1,
+        "models": {},
+    }
+
+    def run(spread: Any, test: str, n: int, f: float, true_contrast: bool) -> float:
+        b = lw["disease"] if true_contrast else lw["default"]
+        # dish over-reads patients by f: kappa_patient = omega_vivo/omega_dish = 1/f
+        return ratio.group_power(
+            c, lw["default"], b, spread, sigma, 1, n, kappa_b=1 / f, test=test
+        )
+
+    for mname, (spread, test) in models.items():
+        console.print(f"[bold]{mname}, sd {sd:g}, sigma {sigma:g}, d_pf {d_pf:g}[/]")
+        console.print(
+            "  n   d_other | own_pf: power same/opp  FP same/opp "
+            "| washed: power same/opp  FP same/opp",
+            highlight=False,
+        )
+        rows: dict[str, Any] = {}
+        for n in ns:
+            for d in ds:
+                cell: dict[str, Any] = {}
+                for primary, fpf in (("own_pf", 1.0), ("washed", d_pf)):
+                    for direction, f_other in (("same", d), ("opposite", 1 / d)):
+                        f = fpf * f_other
+                        cell[f"{primary}_{direction}"] = {
+                            "power": run(spread, test, n, f, True),
+                            "false_positive": run(spread, test, n, f, False),
+                        }
+                rows[f"n{n}_d{d:g}"] = {"n": n, "d_other": d, **cell}
+                q = cell
+                console.print(
+                    f"  {n:<3} {d:<7g} | "
+                    f"{q['own_pf_same']['power']:.2f}/{q['own_pf_opposite']['power']:.2f}"
+                    f"   {q['own_pf_same']['false_positive']:.2f}/"
+                    f"{q['own_pf_opposite']['false_positive']:.2f}       | "
+                    f"{q['washed_same']['power']:.2f}/{q['washed_opposite']['power']:.2f}"
+                    f"   {q['washed_same']['false_positive']:.2f}/"
+                    f"{q['washed_opposite']['false_positive']:.2f}",
+                    highlight=False,
+                )
+        report["models"][mname] = rows
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "two_condition.json").write_text(json.dumps(report, indent=2) + "\n")
+    _sens_manifest(
+        out,
+        "two_condition",
+        {
+            "model": "patients' dish killing off by f relative to controls; washed "
+            "f = d_pf * d_other, own_pf f = d_other (fluid component carried)",
+            "d_pf_basis": "illustrative; no sourced magnitude for the fluid effect",
+            "group_test": "two-sided; welch on ln R (omega only) or Mann-Whitney on "
+            "R with R = inf for net growth <= 0 (five factors)",
+            "false_positive": "both groups in the default regime",
+            "assumption": "own_pf removes the fluid component exactly and adds no "
+            "noise; residual d_other (isolation, 3D structure, E:T, assay time) is "
+            "not measurable in a dish",
+        },
+    )
+
+
+@design_app.command("brief")
+def design_brief(
+    results: OutOpt = DEFAULT_DESIGN,
+    dest: Annotated[Path, typer.Option(help="markdown file to write")] = Path(
+        "docs/lab-brief.md"
+    ),
+    pilot: Annotated[str, typer.Option(help="pilot donor range to ask for")] = "6-10",
+) -> None:
+    """Render the one-page lab brief from results/design/{ratio,two_condition}.json.
+
+    Every number comes from those files; rerun `endo design ratio` and
+    `endo design two-condition` first, then `nix fmt`.
+    """
+    import json
+
+    from ode import design
+
+    r = json.loads((results / "ratio.json").read_text())
+    tc = json.loads((results / "two_condition.json").read_text())
+    rev = runner.env_info(Path.cwd()).get("git_rev", "unknown")
+    sg = [f"{x:g}" for x in r["sigmas"]]
+    pct = " / ".join(f"{float(x):.0%}" for x in sg)
+    rules = r["rules"]
+
+    def reps(key: str) -> str:
+        return " / ".join(str(rules[key][k]["replicates"]) for k in sg)
+
+    full = r["donors_full_spread"]
+    floor = r["donors_omega_only_floor"]
+    sds = list(full)
+    d_lo, d_hi = full[sds[0]][sg[1]], full[sds[-1]][sg[1]]
+    t = r["truths"]
+    m = tc["models"]["five_factors_mannwhitney"]
+    mo = tc["models"]["omega_only_welch"]
+    n0 = max(v["n"] for v in m.values())  # closest to the rank-test donor count
+
+    def cell(model: dict[str, Any], n: int, d: float, key: str, stat: str) -> str:
+        return f"{model[f'n{n}_d{d:g}'][key][stat]:.2f}"
+
+    d_others = sorted({v["d_other"] for v in m.values()})
+    lines = [
+        "# Lab brief: an in vitro test of reduced clearance",
+        "",
+        f"Generated by `endo design brief` from `results/design/ratio.json` and "
+        f"`results/design/two_condition.json` (git `{rev[:12]}`). Model-based "
+        "design, synthetic data only; a hypothesis to test, not medical advice.",
+        "",
+        "**Question.** In the Miller et al. 2025 model, onset occurs when total "
+        "clearance falls below growth. Per donor that is "
+        "R = (NK killing + M1 killing) / net growth of endometrial cells, with "
+        "R < 1 meaning reduced clearance. The primary readout is the contrast in "
+        "ln R between patients and surgically confirmed controls; the per-donor "
+        "R > 1 rule is secondary.",
+        "",
+        "## Arms (separate wells, no co-culture, no gamma needed)",
+        "",
+        "| arm | well | readout | literature |",
+        "| --- | --- | --- | --- |",
+        f"| nk | NK cells + endometrial targets | specific lysis -> NK killing rate "
+        f"| {design.FEASIBILITY['nk'].split(':')[0]} (Oosterlynck 1991) |",
+        f"| mac | M1 macrophages + targets | specific lysis -> M1 killing rate "
+        f"| {design.FEASIBILITY['mac'].split(':')[0]}: no primary killing data |",
+        "| neither | targets, no killers, M2 support at the donor's level | net "
+        "expansion -> net growth | flag: no sourced net-growth assay |",
+        "",
+        "Killing rates are scaled to the donor's peritoneal NK and M1 densities.",
+        "Each killing arm runs in two conditions: **washed** effectors, and "
+        "effectors in the donor's **own cell-free peritoneal fluid**. The gap "
+        "measures the fluid's effect, one source of group-differential "
+        "calibration; it is not the full calibration (see assumptions).",
+        "",
+        "## Replicates and donors",
+        "",
+        f"Replicates per arm for 80% power at {pct} assay error: "
+        f"reject reduced clearance {reps('reject_default')}; confirm it "
+        f"{reps('confirm_disease_kappa_mac_1')}.",
+        "",
+        "| between-donor sd | donors per group, all five factors vary (rank "
+        "test) | omega only (floor) |",
+        "| --- | --- | --- |",
+        *[f"| {s} | {full[s][sg[1]]} | {floor[s][sg[1]]} |" for s in sds],
+        "",
+        f"At {float(sg[1]):.0%} error; the five factors are omega, NK and M1 "
+        "density, growth and natural death. Donors with net growth <= 0 count as "
+        "R = infinity.",
+        "",
+        "## What rejects and what confirms",
+        "",
+        f"1. Reject reduced clearance in a donor: one-sided 95% lower bound of R "
+        f"above 1. At the model default R = {t['default']['R']:.2f}, so the "
+        f"rule fails once dish killing under-reads NK killing by "
+        f"{t['default']['R']:.2f}x.",
+        f"1. Confirm it: one-sided 95% upper bound below 1. In the disease regime "
+        f"R = {t['disease']['R']:.2f} and almost all killing is M1, so "
+        "confirmation rests on the flagged mac arm. NK-only readouts are "
+        "conservative for rejecting and anti-conservative for confirming.",
+        f"1. Between groups: a calibration that differs between patients and "
+        f"controls biases the contrast. With own fluid as the primary readout "
+        f"and an illustrative fluid effect of {tc['d_pf']:g}x, false positives "
+        f"at {n0} donors per group are "
+        + ", ".join(
+            f"{cell(m, n0, d, 'own_pf_same', 'false_positive')} "
+            f"(washed {cell(m, n0, d, 'washed_same', 'false_positive')})"
+            f" at residual {d:g}x"
+            for d in d_others
+        )
+        + "; with spread in omega only, own fluid gives "
+        + ", ".join(
+            f"{cell(mo, n0, d, 'own_pf_same', 'false_positive')}" for d in d_others
+        )
+        + ". More donors do not remove a bias.",
+        "",
+        "## Assumptions",
+        "",
+        "- killing per cell in the dish equals in vivo killing up to a factor "
+        "kappa; the residual group difference in kappa (cell isolation, 3D "
+        "structure, effector:target ratio, assay time) cannot be measured in a "
+        "dish",
+        "- the neither arm carries M2 support at the donor's level; a bare "
+        "target-only culture has no growth in the model",
+        "- donors' peritoneal NK and M1 densities are measured",
+        "- log-normal assay error, equal across arms; scenario values for "
+        "between-donor spread, not sourced",
+        "- all numbers come from the model fitted to its own synthetic data",
+        "",
+        f"## First ask: a pilot of {pilot} donors",
+        "",
+        f"Estimate the between-donor spread and the washed vs own-fluid gap. The "
+        f"donor count swings from {d_lo} to {d_hi} per group on the spread "
+        "alone. Controls need surgically confirmed absence of disease and "
+        "peritoneal fluid, so a clinical collaborator is required.",
+        "",
+    ]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("\n".join(lines))
+    console.print(f"wrote {dest}")

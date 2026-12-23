@@ -1,0 +1,156 @@
+{
+  "config": {
+    "ident": {
+      "n_points": 15,
+      "params": [
+        "omega",
+        "beta1",
+        "rho0",
+        "MC",
+        "KC",
+        "etaE",
+        "etaK",
+        "deltaE",
+        "gamma"
+      ],
+      "scenarios": {
+        "immune": {
+          "states": [
+            "M0",
+            "M1",
+            "M2",
+            "K0",
+            "KA"
+          ],
+          "times": [
+            310.0,
+            317.0,
+            324.0,
+            331.0
+          ]
+        },
+        "immune_ef": {
+          "states": [
+            "M0",
+            "M1",
+            "M2",
+            "K0",
+            "KA",
+            "EF"
+          ],
+          "times": [
+            310.0,
+            317.0,
+            324.0,
+            331.0
+          ]
+        }
+      },
+      "sens_config": "configs/sens.toml",
+      "sigma": 0.2,
+      "sigmas": [
+        0.1,
+        0.2,
+        0.4
+      ],
+      "studies": {
+        "baseline": {
+          "runs": [
+            [
+              "base",
+              "default",
+              "immune"
+            ],
+            [
+              "base",
+              "default",
+              "immune_ef"
+            ]
+          ]
+        },
+        "round2": {
+          "runs": [
+            [
+              "toy_omega_cycle",
+              "default",
+              "immune"
+            ],
+            [
+              "toy_omega_cycle",
+              "default",
+              "immune_ef"
+            ],
+            [
+              "base",
+              "bistable",
+              "immune"
+            ],
+            [
+              "base",
+              "bistable",
+              "immune_ef"
+            ],
+            [
+              "base",
+              "disease",
+              "immune"
+            ],
+            [
+              "base",
+              "disease",
+              "immune_ef"
+            ]
+          ]
+        }
+      },
+      "truths": {
+        "bistable": {
+          "omega": 5.011872336272722e-06
+        },
+        "default": {},
+        "disease": {
+          "omega": 1.9952623149688796e-06
+        }
+      },
+      "variants": {
+        "base": {},
+        "toy_omega_cycle": {
+          "estimate": [
+            "a_omega"
+          ],
+          "params_file": "data/params/extensions/toy_omega_cycle.toml"
+        }
+      }
+    }
+  },
+  "env_path": "unknown",
+  "fit_solver": {
+    "atol": 1e-08,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-09
+  },
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "c2775ee52ea3b0bbf2e8a837c78c1e7c9427d0e6",
+  "result": "ident",
+  "run": [
+    "base",
+    "default",
+    "immune"
+  ],
+  "slurm_job": null,
+  "solver": {
+    "atol": 1e-06,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-06
+  },
+  "threshold": 1.92,
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

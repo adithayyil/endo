@@ -19,6 +19,16 @@ from pathlib import Path
 
 from ode.runner import ExperimentConfig, SlurmConfig, parse_slurm
 
+# No prompts; a dead connection (e.g. a long srun) fails after ~2 min, not hangs.
+SSH_OPTS: tuple[str, ...] = (
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=4",
+)
+
 # Never ship local caches, results or the nix-store symlink to the cluster.
 SYNC_EXCLUDES: tuple[str, ...] = (
     ".venv/",
@@ -141,7 +151,7 @@ def emit_sbatch(
 def remote(host: str, command: str, *, input_text: str | None = None) -> str:
     """Run ``command`` on ``host`` over ssh (no prompts) and return stdout."""
     out = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", host, command],
+        ["ssh", *SSH_OPTS, host, command],
         input=input_text,
         capture_output=True,
         text=True,

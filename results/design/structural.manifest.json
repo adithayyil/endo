@@ -1,0 +1,23 @@
+{
+  "assumption": "in vitro killing = in vivo omega; culture death = deltaE",
+  "env_path": "unknown",
+  "fd_step_log10": 0.001,
+  "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
+  "git_dirty": true,
+  "git_rev": "c2775ee52ea3b0bbf2e8a837c78c1e7c9427d0e6",
+  "method": "numerical sensitivity rank at the truth, noise-free",
+  "rank_rtol": 1e-07,
+  "result": "structural",
+  "solver": {
+    "atol": 1e-12,
+    "max_step": Infinity,
+    "method": "LSODA",
+    "rtol": 1e-12
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "ode": "0.1.0.dev0",
+    "python": "3.12.16",
+    "scipy": "1.18.1"
+  }
+}

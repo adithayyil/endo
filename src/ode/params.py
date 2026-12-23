@@ -23,7 +23,8 @@ OPTIONAL_KEYS = ("units", "description", "note", "basis")
 #   model    taken from another mathematical model (cancer/viral); borrowed = true
 #   guess    the authors' guess
 #   protocol simulation protocol constant (initial conditions, shedding shape)
-BASES = frozenset({"data", "derived", "model", "guess", "protocol"})
+#   toy      a placeholder for a method test (e.g. the phase 4 gate); never a claim
+BASES = frozenset({"data", "derived", "model", "guess", "protocol", "toy"})
 
 
 class ParameterFileError(ValueError):
@@ -136,6 +137,17 @@ def parse(data: Mapping[str, Any], path: Path | None = None) -> ParamSet:
 def load(path: Path) -> ParamSet:
     with path.open("rb") as fh:
         return parse(tomllib.load(fh), path=path)
+
+
+def merge(*psets: ParamSet) -> ParamSet:
+    """Combine parameter sets (e.g. base + an extension). Duplicate names raise."""
+    out: dict[str, Param] = {}
+    for ps in psets:
+        dup = set(out) & set(ps.params)
+        if dup:
+            raise ParameterFileError(f"parameters defined twice: {sorted(dup)}")
+        out.update(ps.params)
+    return ParamSet(params=MappingProxyType(out), path=None)
 
 
 def lint(pset: ParamSet, *, release: bool = False) -> list[str]:

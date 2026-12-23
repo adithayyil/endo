@@ -45,3 +45,10 @@ def test_ci_uses_minimum_not_truth() -> None:
     """Offsets are relative to the best fit, not to the value at the truth."""
     ci = idf.confidence_interval(pts(XS, [14.0, 11.0, 10.0, 11.0, 14.0]))
     assert ci[0] == pytest.approx(-1.0 - (1.92 - 1.0) / 3.0)
+
+
+def test_rescale_sigma() -> None:
+    p = idf.rescale(pts(XS, [8.0, 2.0, 0.0, 2.0, 8.0]), 0.2, 0.4)
+    assert [q.nll for q in p] == [2.0, 0.5, 0.0, 0.5, 2.0]
+    assert idf.classify(p, 0.0) == "identifiable"
+    assert idf.classify(idf.rescale(p, 0.4, 0.8), 0.0) == "non-identifiable"

@@ -135,3 +135,32 @@ def test_batch_chunks_keyed_by_design(tmp_path: Path) -> None:
     first = batch.chunk_path(d, 0)
     batch.write_design(d, ["omega"], np.array([[2e-5]]), V)
     assert batch.chunk_path(d, 0) != first
+
+
+def _toy_values(a: float) -> dict[str, float]:
+    return {**V, "a_omega": a, "est_peak": 15.0}
+
+
+@settings(max_examples=100, deadline=None)
+@given(y=state, t=st.floats(0.0, 400.0))
+def test_toy_extension_off_is_base(y: list[float], t: float) -> None:
+    """ARCH: switching the extension off must recover the base model exactly."""
+    ext = repro.model_variant("toy_omega_cycle", True)
+    base = repro.model_variant("base", True)
+    got = ext.fn(t, np.array(y), ext.param_vector(_toy_values(0.0)))
+    want = base.fn(t, np.array(y), base.param_vector(V))
+    np.testing.assert_array_equal(got, want)
+
+
+def test_toy_extension_only_touches_clearance() -> None:
+    """With a_omega > 0 only dEF/dt and dEA/dt change, by the modulated kill term."""
+    ext = repro.model_variant("toy_omega_cycle", True)
+    base = repro.model_variant("base", True)
+    y = np.array([9e5, 3e3, 4.5e4, 9e4, 2.4e5, 1e3, 50.0, 5.0])
+    t = 15.0  # signal peak: s(t) = 1
+    d = ext.fn(t, y, ext.param_vector(_toy_values(0.5))) - base.fn(
+        t, y, base.param_vector(V)
+    )
+    kill = V["omega"] * 0.5 * (V["gamma"] * y[4] + (1 - V["gamma"]) * y[1])
+    np.testing.assert_allclose(d[:6], 0.0, atol=1e-9)
+    np.testing.assert_allclose(d[6:], [-kill * y[6], -kill * y[7]], rtol=1e-12)

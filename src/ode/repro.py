@@ -484,5 +484,27 @@ def model(cyclic: bool) -> CompiledRhs:
     return _model(cyclic)
 
 
+VARIANTS = ("base", "toy_omega_cycle")
+
+
+@cache
+def model_variant(variant: str, cyclic: bool) -> CompiledRhs:
+    """Base model or a phase 4 extension of it.
+
+    Extensions here only modulate the cyclic system; their cycle average is zero, so
+    the constant-influx surrogate stays the base model.
+    """
+    if variant == "base" or not cyclic:
+        if variant not in VARIANTS:
+            raise ValueError(f"unknown model variant {variant!r}")
+        return _model(cyclic)
+    if variant == "toy_omega_cycle":
+        from ode.extensions.hormone import ToyOmegaCycle
+        from ode.spec import extend
+
+        return compile_rhs(extend(base_model(cyclic=True), ToyOmegaCycle()))
+    raise ValueError(f"unknown model variant {variant!r}")
+
+
 def as_state(vec: FloatArray) -> dict[str, float]:
     return _as_state(vec)

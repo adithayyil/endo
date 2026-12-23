@@ -20,13 +20,14 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 import numpy as np
 from scipy.optimize import least_squares  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
 
-from ode.repro import SWEEP, as_state, initial_state, model
+from ode.design import Arm, readouts
+from ode.repro import SWEEP, as_state, initial_state, model_variant
 from ode.rhs import FloatArray
 from ode.solve import SolverConfig, solve
 from ode.spec import BASE_STATES
@@ -46,11 +47,16 @@ class Observation:
     sigma: float  # sd of log measurement error
 
 
-def simulate(values: Mapping[str, float], obs: Observation) -> FloatArray:
+def simulate(
+    values: Mapping[str, float],
+    obs: Observation,
+    variant: str = "base",
+    solver: SolverConfig = FIT_SOLVER,
+) -> FloatArray:
     """log of observed states, shape (len(times), len(states)); NaN if a solve fails."""
-    p = replace(SWEEP, solver=FIT_SOLVER)
+    p = replace(SWEEP, solver=solver)
     const = solve(
-        model(False),
+        model_variant(variant, False),
         initial_state(values),
         values,
         (0.0, p.t_end_const),
@@ -60,7 +66,7 @@ def simulate(values: Mapping[str, float], obs: Observation) -> FloatArray:
     seed = np.median(const.y[:, const.t >= p.t_const_min_eval], axis=1)
     t_end = max(obs.times) + 1.0
     cyc = solve(
-        model(True),
+        model_variant(variant, True),
         as_state(seed),
         values,
         (0.0, t_end),
@@ -81,6 +87,9 @@ class Problem:
     base: Mapping[str, float]
     obs: Observation
     data: FloatArray  # log observations
+    variant: str = "base"  # model variant, see ode.repro.VARIANTS
+    assays: tuple[Arm, ...] = ()  # in vitro arms, see ode.design
+    assay_data: FloatArray = field(default_factory=lambda: np.zeros(0))
 
     def values(self, theta: FloatArray, fixed: Mapping[str, float]) -> dict[str, float]:
         v = dict(self.base)
@@ -97,9 +106,13 @@ def residuals(
 ) -> FloatArray:
     theta = fixed_theta.copy()
     theta[list(free_idx)] = free
-    sim = simulate(prob.values(theta, {}), prob.obs)
-    r = (sim - prob.data) / prob.obs.sigma
-    return np.nan_to_num(r.ravel(), nan=1e3)
+    values = prob.values(theta, {})
+    sim = simulate(values, prob.obs, prob.variant)
+    r = ((sim - prob.data) / prob.obs.sigma).ravel()
+    if prob.assays:
+        ra = (readouts(prob.assays, values) - prob.assay_data) / prob.obs.sigma
+        r = np.concatenate([r, ra])
+    return np.nan_to_num(r, nan=1e3)
 
 
 def nll(r: FloatArray) -> float:
@@ -211,6 +224,74 @@ def confidence_interval(points: Sequence[ProfilePoint]) -> tuple[float, float]:
     return walk(-1), walk(+1)
 
 
+def rescale(
+    points: Sequence[ProfilePoint], sigma_from: float, sigma_to: float
+) -> list[ProfilePoint]:
+    """Profiles at another error level, without refitting.
+
+    With noise-free data the least-squares optimum at every profile point does not
+    depend on sigma (it only scales the objective), so nll scales exactly as
+    (sigma_from / sigma_to) ** 2.
+    """
+    k = (sigma_from / sigma_to) ** 2
+    return [replace(p, nll=p.nll * k) for p in points]
+
+
 def fold_width(ci: tuple[float, float]) -> float:
     """Width of the confidence interval as a multiplicative factor."""
     return math.pow(10.0, ci[1] - ci[0])
+
+
+def random_starts(
+    prob: Problem, j: int, x: float, truth: FloatArray, n: int, seed: int
+) -> list[FloatArray]:
+    """``n`` start vectors with parameter ``j`` fixed at ``x`` and every other
+    parameter drawn log-uniformly within its bounds (seeded, reproducible)."""
+    rng = np.random.default_rng(seed)
+    out: list[FloatArray] = []
+    for _ in range(n):
+        th = prob.lo + (prob.hi - prob.lo) * rng.random(len(truth))
+        th[j] = x
+        out.append(th)
+    return out
+
+
+def multistart_point(
+    prob: Problem,
+    j: int,
+    x: float,
+    truth: FloatArray,
+    n_starts: int,
+    seed: int,
+    workers: int = 1,
+) -> list[ProfilePoint]:
+    """All local optima at one profile point, from ``n_starts`` random starts."""
+    args = [(prob, j, x, s) for s in random_starts(prob, j, x, truth, n_starts, seed)]
+    if workers <= 1:
+        return [_fit_point(a) for a in args]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_fit_point, args))
+
+
+# Much tighter than FIT_SOLVER: finite-difference sensitivities for rank tests.
+STRUCT_SOLVER = SolverConfig(method="LSODA", rtol=1e-12, atol=1e-12)
+
+
+def sensitivity_matrix(prob: Problem, theta: FloatArray, h: float = 1e-3) -> FloatArray:
+    """d log(observation) / d log10(parameter) at ``theta``, noise-free, central
+    differences, in vivo observations followed by assay readouts."""
+
+    def obs(th: FloatArray) -> FloatArray:
+        v = prob.values(th, {})
+        y = simulate(v, prob.obs, prob.variant, STRUCT_SOLVER).ravel()
+        if prob.assays:
+            y = np.concatenate([y, readouts(prob.assays, v)])
+        return y
+
+    cols: list[FloatArray] = []
+    for j in range(len(theta)):
+        up, dn = theta.copy(), theta.copy()
+        up[j] += h
+        dn[j] -= h
+        cols.append((obs(up) - obs(dn)) / (2 * h))
+    return np.column_stack(cols)
