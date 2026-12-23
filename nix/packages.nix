@@ -21,6 +21,14 @@
         default = py.runtimeEnv;
         inherit wheel sdist docs;
         upstream-code = py.upstreamCode;
+        # MATLAB-model reference trajectories: upstream code under GNU Octave's ode15s.
+        # Copy into data/reference to re-pin: cp result/* data/reference/
+        reference = pkgs.runCommand "reference" { nativeBuildInputs = [ pkgs.octave ]; } ''
+          export HOME=$TMPDIR
+          octave --no-gui --quiet ${../tests/regression/octave/make_reference.m} \
+            ${py.upstreamCode} $out
+          cd $out && sha256sum *.csv > SHA256SUMS
+        '';
         # wheel + sdist + api docs in one tree, for releases
         release = pkgs.symlinkJoin {
           name = "release-${py.version}";

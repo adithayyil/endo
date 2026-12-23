@@ -21,3 +21,6 @@ results/**
 !results/**/
 !results/.gitkeep
 !results/**/*manifest.json
+# small design results the lab brief is generated from
+!results/design/ratio.json
+!results/design/two_condition.json

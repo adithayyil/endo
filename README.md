@@ -6,12 +6,20 @@ analysis and an in vitro assay design built on top of it.
 
 ## Status
 
-- The model reproduces the upstream MATLAB code, and the published sweeps are
-  reproduced.
+- The right-hand side matches a line-by-line port of the upstream MATLAB to
+  rtol 1e-12.
+- Trajectories match the upstream code run under GNU Octave's `ode15s` (pinned
+  in `data/reference`, `nix build .#reference`) to a relative difference below
+  1e-4, with the same onset verdicts.
+- The paper's hysteresis (Fig. 6a, edges read by eye) is reproduced. In ω at
+  β1 = 1e-6, our window is 10^-5.40 to 10^-5.15, against the paper's ≈10^-5.42
+  to 10^-5.14. In β1 at ω = 1e-5, ours is 10^-7.93 to 10^-6.65, against the
+  paper's ≈10^-7.87 to 10^-6.51.
 - Done: sensitivity analysis (Morris, Sobol); profile-likelihood identifiability
   with multistart; a structural identifiability check; killing-assay designs; a
   per-donor ratio rule with power analysis.
 - No real data have been fitted anywhere.
+- The proposed experiment is summarised in the [lab brief](docs/lab-brief.md).
 
 ## Caveats
 
@@ -44,6 +52,7 @@ SI Table S1 disagrees with SI §S2.3 and the code. We use §S2.3 and the code.
 ```
 nix run . -- --help     # the `endo` cli
 nix flake check         # tests, ruff, pyright, treefmt, params lint
+nix run .#slow-tests    # regression against the Octave reference
 ```
 
 ## Upstream
