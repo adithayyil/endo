@@ -6,7 +6,7 @@ import logging
 import math
 import os
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 import typer
 from rich.console import Console
@@ -68,6 +68,8 @@ def main(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
+    # provenance is the tree as it was before this command wrote anything
+    runner.snapshot_git(Path.cwd())
 
 
 def _todo(what: str, phase: str) -> None:
@@ -1663,6 +1665,54 @@ def design_ratio(
             highlight=False,
         )
 
+    # smallest patient/control contrast in R each tabulated donor count detects
+    report["min_detectable_fold"] = {}
+    console.print("[bold]smallest detectable fold in R at the tabulated donors[/]")
+    for tau in (float(x) for x in taus.split(",")):
+        row_mdf: dict[str, Any] = {}
+        for k, sg in zip(sg_keys, sigmas, strict=True):
+            nf = cast("int | None", report["donors_full_spread"][f"{tau:g}"][k])
+            nfl = cast("int | None", report["donors_omega_only_floor"][f"{tau:g}"][k])
+            row_mdf[k] = {
+                "five_factors": {
+                    "donors": nf,
+                    "fold": ratio.min_detectable_fold(
+                        c,
+                        a,
+                        ratio.Spread.uniform(tau),
+                        sg,
+                        n_rep[k],
+                        nf,
+                        power,
+                        test="mannwhitney",
+                    )
+                    if nf
+                    else None,
+                },
+                "omega_only": {
+                    "donors": nfl,
+                    "fold": ratio.min_detectable_fold(
+                        c, a, tau, sg, n_rep[k], nfl, power
+                    )
+                    if nfl
+                    else None,
+                },
+            }
+        report["min_detectable_fold"][f"{tau:g}"] = row_mdf
+        console.print(
+            f"  sd {tau:g}: five factors "
+            + " / ".join(
+                f"{v['five_factors']['fold']:.2f}x@{v['five_factors']['donors']}"
+                for v in row_mdf.values()
+            )
+            + "   omega only "
+            + " / ".join(
+                f"{v['omega_only']['fold']:.2f}x@{v['omega_only']['donors']}"
+                for v in row_mdf.values()
+            ),
+            highlight=False,
+        )
+
     # group-differential calibration, kappa_patient = d * kappa_control (control 1),
     # with kappa = omega_vivo / omega_dish: d > 1 means the patients' dish
     # under-reads (contrast inflated), 1/d that it over-reads (contrast eroded).
@@ -1906,6 +1956,10 @@ def design_brief(
         lo = float(stats.chi2.ppf(0.025, df))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
         return math.sqrt(hi / lo)
 
+    def fold(s: str, model: str) -> str:
+        v = r["min_detectable_fold"][s][sg[1]][model]["fold"]
+        return "none" if v is None else f"{v:.1f}x"
+
     def cell(model: dict[str, Any], n: int, d: float, key: str, stat: str) -> str:
         return f"{model[f'n{n}_d{d:g}'][key][stat]:.2f}"
 
@@ -1946,6 +2000,12 @@ def design_brief(
         "expansion -> net growth | flag: no sourced net-growth assay |",
         "",
         "Killing rates are scaled to the donor's peritoneal NK and M1 densities.",
+        "R is a ratio of rates. The model reads specific lysis f after an assay "
+        f"of {design.LYSIS_TAU * 24:g} h at {design.DEFAULT_K:.1e} effectors/mL "
+        "as a per-target killing rate -ln(1 - f) / duration, and scales it by "
+        "the donor's peritoneal density / the well density. Net growth is "
+        "ln(final / initial target count) / culture time, over "
+        f"{design.CULTURE_TAU * 24:g} h.",
         "Each killing arm runs in two conditions: **washed** effectors, and "
         "effectors in the donor's **own cell-free peritoneal fluid**. The gap "
         "measures the fluid's effect, one source of group-differential "
@@ -1958,15 +2018,29 @@ def design_brief(
         f"{reps('confirm_disease_kappa_mac_1')}.",
         "",
         "| between-donor sd | donors per group, all five factors vary (rank "
-        "test) | omega only (floor) |",
-        "| --- | --- | --- |",
-        *[f"| {s} | {full[s][sg[1]]} | {floor[s][sg[1]]} |" for s in sds],
+        "test) | smallest contrast in R detected (80%) | omega only (floor) "
+        "| smallest contrast, floor |",
+        "| --- | --- | --- | --- | --- |",
+        *[
+            f"| {s} | {full[s][sg[1]]} | {fold(s, 'five_factors')} "
+            f"| {floor[s][sg[1]]} | {fold(s, 'omega_only')} |"
+            for s in sds
+        ],
         "",
         f"At {float(sg[1]):.0%} error; the five factors are omega, NK and M1 "
         "density, growth and natural death. Donors with net growth <= 0 count as "
         "R = infinity.",
         "",
-        "## What rejects and what confirms",
+        "## Decision rule (primary readout)",
+        "",
+        "- Supports reduced clearance: patients' ln R lower than controls' "
+        "(two-sided rank test, alpha 0.05).",
+        "- Against it: no difference at the donor counts above. Those counts "
+        f"give 80% power for a {r_free / r_dis:.0f}x contrast; the table gives "
+        "the smallest contrast each count detects, so a null result rules out "
+        "only contrasts at least that large.",
+        "",
+        "## Per-donor rule (secondary) and calibration",
         "",
         "1. Reject reduced clearance in a donor: one-sided 95% lower bound of R "
         f"above 1. A disease-free donor in the model has R = {r_free:.2f}, so "
@@ -2010,8 +2084,9 @@ def design_brief(
         "",
         f"The donor count swings from {d_lo} to {d_hi} per group on the "
         "between-donor spread alone, and the spread is unknown. "
-        f"With {p_lo} to {p_hi} donors a standard deviation is known only to within a "
-        f"factor of {sd_ci_fold(p_lo):.1f} to {sd_ci_fold(p_hi):.1f} at 95%, so "
+        "The 95% interval for the spread runs from x to "
+        f"{sd_ci_fold(p_lo):.1f}x ({p_lo} donors) or {sd_ci_fold(p_hi):.1f}x "
+        f"({p_hi} donors), so "
         "the pilot is an assay feasibility check (including the washed vs "
         "own-fluid gap) plus a rough spread, and a sizing step follows. Controls "
         "need surgically confirmed absence of disease and peritoneal fluid, so "

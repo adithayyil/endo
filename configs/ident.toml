@@ -456,3 +456,23 @@ runs = [
     "immune_ef_nk_mac_k10_10",
   ],
 ]
+
+# Provenance recheck: rerun committed baseline/round2 cells from a clean tree.
+[ident.studies.recheck]
+runs = [
+  [
+    "base",
+    "default",
+    "immune_ef",
+  ],
+  [
+    "base",
+    "bistable",
+    "immune_ef",
+  ],
+  [
+    "base",
+    "disease",
+    "immune_ef",
+  ],
+]

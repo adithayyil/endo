@@ -369,3 +369,37 @@ def donors_needed(
         mid = (lo + hi) // 2
         lo, hi = (lo, mid) if pw(mid) >= power else (mid + 1, hi)
     return hi
+
+
+def min_detectable_fold(
+    c: Curve,
+    ln_omega: float,
+    tau: float | Spread,
+    sigma: float,
+    n_rep: int,
+    donors: int,
+    power: float = 0.8,
+    test: str = "welch",
+    f_max: float = 100.0,
+    seed: int = 0,
+) -> float | None:
+    """Smallest fold f (patients' R = controls' R / f) the two-sided test detects
+    with ``power`` at ``donors`` per group; controls drawn around ``ln_omega``.
+
+    The contrast is applied to both killing arms, so it is a pure shift of ln R.
+    Bisection in log f with common random numbers (fixed seed).
+    """
+
+    def pw(f: float) -> float:
+        return group_power(
+            c, ln_omega, ln_omega, tau, sigma, n_rep, donors,
+            seed=seed, kappa_b=f, test=test,
+        )  # fmt: skip
+
+    if pw(f_max) < power:
+        return None
+    lo, hi = 1.0, f_max
+    for _ in range(18):
+        mid = math.sqrt(lo * hi)
+        lo, hi = (lo, mid) if pw(mid) >= power else (mid, hi)
+    return hi

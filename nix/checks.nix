@@ -31,6 +31,7 @@
     {
       checks = {
         pytest = run "pytest" ''
+          export PATH=${pkgs.git}/bin:$PATH  # provenance tests build a throwaway repo
           ${py.testEnv}/bin/pytest -m "not slow and not regression" -p no:cacheprovider
         '';
         ruff = run "ruff" ''

@@ -107,3 +107,47 @@ def test_manifest(tmp_path: Path, repo_root: Path) -> None:
     assert m["solver"]["rtol"] == 1e-8
     assert m["versions"]["ode"]
     assert runner.write_manifest(tmp_path, m).exists()
+
+
+def _repo(tmp_path: Path) -> Path:
+    import subprocess
+
+    def git(*a: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *a], check=True, capture_output=True
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    git("config", "commit.gpgsign", "false")
+    (tmp_path / "a.txt").write_text("a\n")
+    (tmp_path / ".gitignore").write_text("ignored/\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "init")
+    return tmp_path
+
+
+def test_git_state_separates_modified_and_untracked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert runner.git_state(repo).dirty is False
+    (repo / "new.json").write_text("{}")
+    (repo / "ignored").mkdir()
+    (repo / "ignored" / "x").write_text("x")
+    st = runner.git_state(repo)
+    assert st.dirty is False
+    assert st.untracked == ("new.json",)
+    (repo / "a.txt").write_text("changed\n")
+    st = runner.git_state(repo)
+    assert st.dirty is True
+    assert st.modified == ("a.txt",)
+
+
+def test_env_info_reports_the_startup_snapshot(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    runner.snapshot_git(repo)
+    (repo / "a.txt").write_text("written by the command\n")  # an output, after start
+    info = runner.env_info(repo)
+    assert info["git_dirty"] is False
+    assert info["git_modified"] == []
+    assert runner.git_state(repo).dirty is True

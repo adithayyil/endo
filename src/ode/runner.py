@@ -257,38 +257,89 @@ def collect(cache_dir: Path, n_chunks: int) -> dict[str, np.ndarray[Any, Any]]:
     return {k: np.concatenate(v) for k, v in parts.items()}
 
 
-def _git_rev(repo: Path) -> str | None:
+@dataclass(frozen=True, slots=True)
+class GitState:
+    """Git provenance. ``modified``: tracked paths with changes (staged or not);
+    ``untracked``: untracked, non-ignored paths. ``None`` when git is unavailable."""
+
+    rev: str | None
+    modified: tuple[str, ...] | None
+    untracked: tuple[str, ...] | None
+
+    @property
+    def dirty(self) -> bool | None:
+        return None if self.modified is None else bool(self.modified)
+
+
+def _git(repo: Path, *args: str) -> str | None:
     try:
         out = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
         )
     except (OSError, subprocess.CalledProcessError):
         return None
-    return out.stdout.strip()
+    return out.stdout
 
 
-def _git_dirty(repo: Path) -> bool | None:
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return bool(out.stdout.strip())
+def git_state(repo: Path) -> GitState:
+    rev = _git(repo, "rev-parse", "HEAD")
+    # porcelain v1 -z: "XY path\0", renames add the old path as a second field
+    status = _git(
+        repo,
+        "-c",
+        "status.showUntrackedFiles=all",
+        "status",
+        "--porcelain=v1",
+        "-z",
+    )
+    if status is None:
+        return GitState(rev.strip() if rev else None, None, None)
+    modified: list[str] = []
+    untracked: list[str] = []
+    fields = status.split("\0")
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, path = entry[:2], entry[3:]
+        if code == "??":
+            untracked.append(path)
+        else:
+            modified.append(path)
+            if "R" in code or "C" in code:
+                i += 1  # skip the rename/copy source
+    return GitState(
+        rev.strip() if rev else None, tuple(sorted(modified)), tuple(sorted(untracked))
+    )
+
+
+_SNAPSHOTS: dict[Path, GitState] = {}
+
+
+def snapshot_git(repo: Path) -> GitState:
+    """Record the git state once per process, before a command writes anything;
+    ``env_info`` reports this snapshot rather than the state at manifest time."""
+    key = repo.resolve()
+    if key not in _SNAPSHOTS:
+        _SNAPSHOTS[key] = git_state(repo)
+    return _SNAPSHOTS[key]
 
 
 def env_info(repo: Path) -> dict[str, Any]:
-    """Provenance of the code and environment, for any manifest."""
+    """Provenance of the code and environment, for any manifest.
+
+    ``git_dirty`` is true iff tracked files had changes when the process started
+    (``snapshot_git``); untracked files are listed but do not make a tree dirty.
+    """
+    st = _SNAPSHOTS.get(repo.resolve()) or git_state(repo)
     lock = repo / "flake.lock"
     return {
-        "git_rev": _git_rev(repo),
-        "git_dirty": _git_dirty(repo),
+        "git_rev": st.rev,
+        "git_dirty": st.dirty,
+        "git_modified": None if st.modified is None else list(st.modified),
+        "git_untracked": None if st.untracked is None else list(st.untracked),
         "flake_lock_blake3": blake3(lock.read_bytes()).hexdigest()
         if lock.exists()
         else None,

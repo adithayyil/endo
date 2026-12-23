@@ -104,3 +104,15 @@ def test_mann_whitney_matches_scipy() -> None:
     ]
     ref = [float(r.pvalue) for r in res]
     np.testing.assert_allclose(ours, ref, rtol=1e-10)
+
+
+def test_min_detectable_fold_shrinks_with_donors() -> None:
+    lw = np.log(10.0) * np.linspace(-7, -4, 31)
+    c = ratio.Curve(lw, np.exp(lw) * 1e5, np.exp(lw) * 1e4, np.full_like(lw, 0.86))
+    a = np.log(1e-5)
+    f10 = ratio.min_detectable_fold(c, a, 0.5, 0.2, 1, 10)
+    f40 = ratio.min_detectable_fold(c, a, 0.5, 0.2, 1, 40)
+    assert f10 is not None
+    assert f40 is not None
+    assert 1.0 < f40 < f10
+    assert ratio.group_power(c, a, a, 0.5, 0.2, 1, 10, kappa_b=f10) >= 0.8
