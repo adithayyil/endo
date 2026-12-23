@@ -1,0 +1,332 @@
+{
+  "d_pf": 2.0,
+  "sd": 1.0,
+  "sigma": 0.2,
+  "replicates": 1,
+  "models": {
+    "omega_only_welch": {
+      "n20_d1": {
+        "n": 20,
+        "d_other": 1.0,
+        "own_pf_same": {
+          "power": 0.996,
+          "false_positive": 0.05725
+        },
+        "own_pf_opposite": {
+          "power": 0.996,
+          "false_positive": 0.05725
+        },
+        "washed_same": {
+          "power": 0.68225,
+          "false_positive": 0.6075
+        },
+        "washed_opposite": {
+          "power": 0.68225,
+          "false_positive": 0.6075
+        }
+      },
+      "n20_d1.2": {
+        "n": 20,
+        "d_other": 1.2,
+        "own_pf_same": {
+          "power": 0.98225,
+          "false_positive": 0.09675
+        },
+        "own_pf_opposite": {
+          "power": 0.9995,
+          "false_positive": 0.09825
+        },
+        "washed_same": {
+          "power": 0.467,
+          "false_positive": 0.80475
+        },
+        "washed_opposite": {
+          "power": 0.85525,
+          "false_positive": 0.38325
+        }
+      },
+      "n20_d1.5": {
+        "n": 20,
+        "d_other": 1.5,
+        "own_pf_same": {
+          "power": 0.91175,
+          "false_positive": 0.25975
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.2525
+        },
+        "washed_same": {
+          "power": 0.23575,
+          "false_positive": 0.945
+        },
+        "washed_opposite": {
+          "power": 0.962,
+          "false_positive": 0.158
+        }
+      },
+      "n20_d2": {
+        "n": 20,
+        "d_other": 2.0,
+        "own_pf_same": {
+          "power": 0.68225,
+          "false_positive": 0.6075
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.5935
+        },
+        "washed_same": {
+          "power": 0.06925,
+          "false_positive": 0.99525
+        },
+        "washed_opposite": {
+          "power": 0.996,
+          "false_positive": 0.05725
+        }
+      },
+      "n40_d1": {
+        "n": 40,
+        "d_other": 1.0,
+        "own_pf_same": {
+          "power": 1.0,
+          "false_positive": 0.0485
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.0485
+        },
+        "washed_same": {
+          "power": 0.944,
+          "false_positive": 0.89825
+        },
+        "washed_opposite": {
+          "power": 0.944,
+          "false_positive": 0.89825
+        }
+      },
+      "n40_d1.2": {
+        "n": 40,
+        "d_other": 1.2,
+        "own_pf_same": {
+          "power": 0.9995,
+          "false_positive": 0.13675
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.13175
+        },
+        "washed_same": {
+          "power": 0.78925,
+          "false_positive": 0.97925
+        },
+        "washed_opposite": {
+          "power": 0.99,
+          "false_positive": 0.661
+        }
+      },
+      "n40_d1.5": {
+        "n": 40,
+        "d_other": 1.5,
+        "own_pf_same": {
+          "power": 0.9965,
+          "false_positive": 0.464
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.4705
+        },
+        "washed_same": {
+          "power": 0.41475,
+          "false_positive": 0.9985
+        },
+        "washed_opposite": {
+          "power": 0.999,
+          "false_positive": 0.2525
+        }
+      },
+      "n40_d2": {
+        "n": 40,
+        "d_other": 2.0,
+        "own_pf_same": {
+          "power": 0.944,
+          "false_positive": 0.89825
+        },
+        "own_pf_opposite": {
+          "power": 1.0,
+          "false_positive": 0.89525
+        },
+        "washed_same": {
+          "power": 0.07225,
+          "false_positive": 1.0
+        },
+        "washed_opposite": {
+          "power": 1.0,
+          "false_positive": 0.0485
+        }
+      }
+    },
+    "five_factors_mannwhitney": {
+      "n20_d1": {
+        "n": 20,
+        "d_other": 1.0,
+        "own_pf_same": {
+          "power": 0.5135,
+          "false_positive": 0.04475
+        },
+        "own_pf_opposite": {
+          "power": 0.5135,
+          "false_positive": 0.04475
+        },
+        "washed_same": {
+          "power": 0.198,
+          "false_positive": 0.163
+        },
+        "washed_opposite": {
+          "power": 0.198,
+          "false_positive": 0.163
+        }
+      },
+      "n20_d1.2": {
+        "n": 20,
+        "d_other": 1.2,
+        "own_pf_same": {
+          "power": 0.42375,
+          "false_positive": 0.05575
+        },
+        "own_pf_opposite": {
+          "power": 0.601,
+          "false_positive": 0.0535
+        },
+        "washed_same": {
+          "power": 0.13525,
+          "false_positive": 0.23125
+        },
+        "washed_opposite": {
+          "power": 0.27125,
+          "false_positive": 0.1115
+        }
+      },
+      "n20_d1.5": {
+        "n": 20,
+        "d_other": 1.5,
+        "own_pf_same": {
+          "power": 0.31725,
+          "false_positive": 0.08875
+        },
+        "own_pf_opposite": {
+          "power": 0.701,
+          "false_positive": 0.08375
+        },
+        "washed_same": {
+          "power": 0.07775,
+          "false_positive": 0.331
+        },
+        "washed_opposite": {
+          "power": 0.36975,
+          "false_positive": 0.0695
+        }
+      },
+      "n20_d2": {
+        "n": 20,
+        "d_other": 2.0,
+        "own_pf_same": {
+          "power": 0.198,
+          "false_positive": 0.163
+        },
+        "own_pf_opposite": {
+          "power": 0.80625,
+          "false_positive": 0.16325
+        },
+        "washed_same": {
+          "power": 0.04575,
+          "false_positive": 0.46775
+        },
+        "washed_opposite": {
+          "power": 0.5135,
+          "false_positive": 0.04475
+        }
+      },
+      "n40_d1": {
+        "n": 40,
+        "d_other": 1.0,
+        "own_pf_same": {
+          "power": 0.8175,
+          "false_positive": 0.052
+        },
+        "own_pf_opposite": {
+          "power": 0.8175,
+          "false_positive": 0.052
+        },
+        "washed_same": {
+          "power": 0.343,
+          "false_positive": 0.27775
+        },
+        "washed_opposite": {
+          "power": 0.343,
+          "false_positive": 0.27775
+        }
+      },
+      "n40_d1.2": {
+        "n": 40,
+        "d_other": 1.2,
+        "own_pf_same": {
+          "power": 0.714,
+          "false_positive": 0.06625
+        },
+        "own_pf_opposite": {
+          "power": 0.8975,
+          "false_positive": 0.071
+        },
+        "washed_same": {
+          "power": 0.23175,
+          "false_positive": 0.40425
+        },
+        "washed_opposite": {
+          "power": 0.48575,
+          "false_positive": 0.173
+        }
+      },
+      "n40_d1.5": {
+        "n": 40,
+        "d_other": 1.5,
+        "own_pf_same": {
+          "power": 0.555,
+          "false_positive": 0.1295
+        },
+        "own_pf_opposite": {
+          "power": 0.948,
+          "false_positive": 0.13925
+        },
+        "washed_same": {
+          "power": 0.12625,
+          "false_positive": 0.575
+        },
+        "washed_opposite": {
+          "power": 0.639,
+          "false_positive": 0.08925
+        }
+      },
+      "n40_d2": {
+        "n": 40,
+        "d_other": 2.0,
+        "own_pf_same": {
+          "power": 0.343,
+          "false_positive": 0.27775
+        },
+        "own_pf_opposite": {
+          "power": 0.98075,
+          "false_positive": 0.29125
+        },
+        "washed_same": {
+          "power": 0.0555,
+          "false_positive": 0.7715
+        },
+        "washed_opposite": {
+          "power": 0.8175,
+          "false_positive": 0.052
+        }
+      }
+    }
+  }
+}
