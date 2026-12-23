@@ -157,6 +157,104 @@
       "disease": 0.08601
     }
   },
+  "min_detectable_fold": {
+    "0.2": {
+      "0.1": {
+        "five_factors": {
+          "donors": 3,
+          "fold": 2.664392144419033
+        },
+        "omega_only": {
+          "donors": 3,
+          "fold": 2.135643747650627
+        }
+      },
+      "0.2": {
+        "five_factors": {
+          "donors": 3,
+          "fold": 3.2483118379588247
+        },
+        "omega_only": {
+          "donors": 3,
+          "fold": 3.199380680381735
+        }
+      },
+      "0.4": {
+        "five_factors": {
+          "donors": 3,
+          "fold": 3.4990725067180115
+        },
+        "omega_only": {
+          "donors": 3,
+          "fold": 3.662470277451166
+        }
+      }
+    },
+    "0.5": {
+      "0.1": {
+        "five_factors": {
+          "donors": 9,
+          "fold": 4.281759938517713
+        },
+        "omega_only": {
+          "donors": 4,
+          "fold": 4.347474061269156
+        }
+      },
+      "0.2": {
+        "five_factors": {
+          "donors": 9,
+          "fold": 4.48659123846058
+        },
+        "omega_only": {
+          "donors": 5,
+          "fold": 3.689722574809535
+        }
+      },
+      "0.4": {
+        "five_factors": {
+          "donors": 9,
+          "fold": 4.540668023234514
+        },
+        "omega_only": {
+          "donors": 5,
+          "fold": 3.8571414345215307
+        }
+      }
+    },
+    "1": {
+      "0.1": {
+        "five_factors": {
+          "donors": 39,
+          "fold": 4.2310639059527
+        },
+        "omega_only": {
+          "donors": 8,
+          "fold": 4.013711405622682
+        }
+      },
+      "0.2": {
+        "five_factors": {
+          "donors": 39,
+          "fold": 4.28409236536488
+        },
+        "omega_only": {
+          "donors": 9,
+          "fold": 3.8470584446977822
+        }
+      },
+      "0.4": {
+        "five_factors": {
+          "donors": 39,
+          "fold": 4.312938390677556
+        },
+        "omega_only": {
+          "donors": 9,
+          "fold": 3.9179902823236152
+        }
+      }
+    }
+  },
   "differential_kappa": {
     "sd": 1.0,
     "sigma": 0.2,

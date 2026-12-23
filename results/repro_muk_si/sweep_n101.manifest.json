@@ -1,7 +1,7 @@
 {
   "all_success": true,
   "backend": "slurm:.venv/bin/endo",
-  "chunk_size": 5101,
+  "chunk_size": 1276,
   "disease_fraction": {
     "0.01": 0.3395745515145574,
     "0.1": 0.333986864032938,
@@ -9,8 +9,10 @@
   },
   "env_path": "slurm:.venv/bin/endo",
   "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
-  "git_dirty": true,
-  "git_rev": "c2775ee52ea3b0bbf2e8a837c78c1e7c9427d0e6",
+  "git_dirty": false,
+  "git_modified": [],
+  "git_rev": "dfc2ea5a21c831719782344dddef76c26954d5bb",
+  "git_untracked": [],
   "grid": {
     "n": 101,
     "rho0": [
@@ -19,7 +21,7 @@
       0.2
     ]
   },
-  "n_chunks": 6,
+  "n_chunks": 24,
   "n_points": 30603,
   "overrides": {
     "muK": 10000.0
@@ -35,7 +37,7 @@
     ]
   },
   "result": "sweep_n101",
-  "slurm_job": "26818",
+  "slurm_job": "27182",
   "solver": {
     "atol": 1e-06,
     "max_step": Infinity,

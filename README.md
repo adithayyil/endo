@@ -21,6 +21,22 @@ analysis and an in vitro assay design built on top of it.
 - No real data have been fitted anywhere.
 - The proposed experiment is summarised in the [lab brief](docs/lab-brief.md).
 
+## Provenance
+
+Each result's manifest records the commit and whether tracked files had changes
+when the run started.
+
+- From clean commits: the design ratio (`bc36f19`), the two-condition design and
+  the hysteresis (`fe8b0ca`), and the base and supplement sweeps (`dfc2ea5`).
+- From earlier trees with changes: the identifiability and multistart studies,
+  Morris/Sobol, the assay and structural designs, and the other repro results.
+  Slurm manifests from before `dfc2ea5` described the cluster's copy of the
+  tree, not the submitting one.
+- Rerun from clean, the supplement sweeps give 883 / 493 / 0 / 627 changed
+  verdicts, as before. The base and supplement sweeps are bit-identical. Three
+  identifiability cells (truth disease-free, bistable and disease, in vivo
+  immune + EF data) reproduce all 27 profiles bit for bit from clean `bc36f19`.
+
 ## Caveats
 
 - Hypotheses and method demos, not medical advice.

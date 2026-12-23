@@ -9,8 +9,10 @@
   },
   "env_path": "slurm:.venv/bin/endo",
   "flake_lock_blake3": "a7296e523c855109dba3a3057a61587da4dc28cd18bdb7840f71ae4f025fca66",
-  "git_dirty": true,
-  "git_rev": "0ec4576186bb0e5375b4d7f90408ea91a4cead3a",
+  "git_dirty": false,
+  "git_modified": [],
+  "git_rev": "dfc2ea5a21c831719782344dddef76c26954d5bb",
+  "git_untracked": [],
   "grid": {
     "n": 101,
     "rho0": [
@@ -37,7 +39,7 @@
     ]
   },
   "result": "sweep_n101",
-  "slurm_job": "26585",
+  "slurm_job": "27167",
   "solver": {
     "atol": 1e-06,
     "max_step": Infinity,
