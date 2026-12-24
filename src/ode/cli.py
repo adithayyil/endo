@@ -1957,8 +1957,9 @@ def design_brief(
     ),
     pilot: Annotated[str, typer.Option(help="pilot donor range, lo-hi")] = "6-10",
     contrast: Annotated[
-        float, typer.Option(help="assumed patient/control fold in R (in ratio.json)")
-    ] = 2.0,
+        float | None,
+        typer.Option(help="mark one fold in R from ratio.json as chosen (no default)"),
+    ] = None,
     centre_max: Annotated[
         int, typer.Option(help="donors per group one centre can supply (assumed)")
     ] = 40,
@@ -2016,39 +2017,17 @@ def design_brief(
     d_others = sorted({v["d_other"] for v in m.values()})
     bc = r["donors_by_contrast"]
     bsd = list(next(iter(bc["donors"].values())))
-    if f"{contrast:g}" not in bc["donors"]:
+    if contrast is not None and f"{contrast:g}" not in bc["donors"]:
         raise typer.BadParameter(f"{contrast:g}x not in ratio.json donors_by_contrast")
 
     def nd(f: str, s: str) -> str:
         v = bc["donors"][f][s]
         return f"> {bc['d_max']}" if v is None else str(v)
 
-    def tag(f: str) -> str:
-        if float(f) == contrast:
-            return f"{f}x (default, literature-anchored)"
-        if round(float(f)) == round(r_free / r_dis):
-            return f"{f}x (model's own, {r_free / r_dis:.1f}x)"
-        return f"{f}x"
-
-    at_f = [bc["donors"][f"{contrast:g}"][s] for s in bsd]
-    over = [s for s, v in zip(bsd, at_f, strict=True) if v is None or v > centre_max]
-    if len(over) == len(bsd):
-        centre = (
-            f"At {contrast:g}x every tabulated spread needs more than the "
-            f"{centre_max} donors per group one centre is assumed to supply, so "
-            "the main study needs several centres."
-        )
-    elif over:
-        centre = (
-            f"At {contrast:g}x a between-donor sd of {' or '.join(over)} needs more "
-            f"than the {centre_max} donors per group one centre is assumed to "
-            "supply, so the main study would need several centres."
-        )
-    else:
-        centre = ""
     cl = [float(x) for x in control_lysis.split(",")]
-    conv = {
-        site: [
+
+    def conv(p: design.PooledEffect) -> list[tuple[float, float, float]]:
+        return [
             (
                 design.lysis_rate_ratio(x, p.md),
                 design.lysis_rate_ratio(x, p.hi),
@@ -2056,10 +2035,70 @@ def design_brief(
             )
             for x in cl
         ]
-        for site, p in design.NK_LYSIS_META.items()
+
+    def ci(p: design.PooledEffect) -> str:
+        return f"{p.md:g} ({p.lo:g} to {p.hi:g}; I2 {p.i2:g}%; n {p.n})"
+
+    def conv_row(site: str, p: design.PooledEffect) -> str:
+        cells = " | ".join(f"{a:.2f}x ({b:.2f} to {c:.2f})" for a, b, c in conv(p))
+        return f"| {site} | {ci(p)} | {cells} |"
+
+    conv_head = [
+        "| NK source | mean difference (95% CI; I2; n) | "
+        + " | ".join(f"rate ratio at {x:.0%} control lysis" for x in cl)
+        + " |",
+        "| --- | --- | " + " | ".join("---" for _ in cl) + " |",
+    ]
+    anchor = design.PRIMARY_ANCHOR
+    pf = conv(design.NK_LYSIS_META[anchor])
+    pf_lo, pf_hi = min(v[0] for v in pf), max(v[0] for v in pf)
+    others = {k: v for k, v in design.NK_LYSIS_META.items() if k != anchor}
+    lu = design.NK_LYTIC_UNITS_META
+    pc = design.NK_PERCENT_META
+    auto = design.AUTOLOGOUS_FOLD
+
+    def tag(f: str) -> str:
+        notes: list[str] = []
+        if contrast is not None and float(f) == contrast:
+            notes.append("chosen")
+        if round(float(f), 1) == round(pf_lo, 1):
+            notes.append("pooled K562 anchor")
+        if round(float(f)) == round(r_free / r_dis):
+            notes.append(f"model's own is {r_free / r_dis:.1f}x")
+        return f"{f}x" + (f" ({'; '.join(notes)})" if notes else "")
+
+    over = {
+        s: [
+            f
+            for f in bc["donors"]
+            if (v := bc["donors"][f][s]) is None or v > centre_max
+        ]
+        for s in bsd
     }
-    pts = [v[0] for row in conv.values() for v in row]
-    cis = [w for row in conv.values() for v in row for w in v[1:]]
+    centre = " and ".join(
+        f"at sd {s} for {', '.join(f'{f}x' for f in fs)}"
+        for s, fs in over.items()
+        if fs
+    )
+    if centre:
+        centre = (
+            f"More than the {centre_max} donors per group one centre is assumed "
+            "to supply (an assumption, not sourced) are needed "
+            f"{centre}; those cases need several centres."
+        )
+    s0 = bsd[0]
+    sd0 = [v for v in (bc["donors"][f][s0] for f in bc["donors"]) if v is not None]
+    sd_x = [
+        bc["donors"][f][bsd[-1]] / bc["donors"][f][s0]
+        for f in bc["donors"]
+        if bc["donors"][f][bsd[-1]] and bc["donors"][f][s0]
+    ]
+    # model's own disease-free vs sustained-lesion contrast, per cell vs density:
+    # r_nk = omega gamma KA and r_mac = omega (1 - gamma) M1, so density ~ r / omega
+    w_def, w_dis = (10.0 ** float(t[k]["log10_omega"]) for k in ("default", "disease"))
+    w_fold = w_def / w_dis
+    ka_fold = (t["default"]["r_nk"] / w_def) / (t["disease"]["r_nk"] / w_dis)
+    m1_fold = (t["disease"]["r_mac"] / w_dis) / (t["default"]["r_mac"] / w_def)
     stages = " / ".join(f"{x:g}" for x in design.HETEROLOGOUS_LYSIS)
     lines = [
         "# Lab brief: an in vitro test of reduced clearance",
@@ -2076,48 +2115,53 @@ def design_brief(
         "ln R between patients and surgically confirmed controls; the per-donor "
         "R > 1 rule is secondary.",
         "",
-        f"**Effect size.** The assumed patient/control contrast in R is a "
-        f"parameter, here {contrast:g}x, anchored on the literature below. The "
-        f"model's own contrast is {r_free / r_dis:.1f}x: R = {r_free:.2f} in its "
-        f"disease-free state against {r_dis:.2f} in its sustained-lesion state, "
-        "from the model, not from observation.",
+        "**Effect size.** No single contrast is assumed. The pooled cytotoxicity "
+        "estimates come mostly from K562 targets and convert to about "
+        f"{pf_lo:.1f}x ({pf_lo:.2f}x to {pf_hi:.2f}x in peritoneal fluid, below). "
+        "The only autologous-endometrium "
+        f"evidence (Oosterlynck 1991, one study) suggests about {auto:g}x "
+        "(secondary summary, not verified). The proposed assay uses endometrial "
+        "targets, which is what the model's omega means, so the true contrast for "
+        f"this assay is unknown between roughly {pf_lo:.1f}x and {auto:g}x, and "
+        "the donor table spans that. The model's own contrast is "
+        f"{r_free / r_dis:.1f}x (R = {r_free:.2f} disease-free against "
+        f"{r_dis:.2f} sustained-lesion), from the model, not from observation.",
         "",
         "**Population.** The model describes the onset of early, superficial "
         "peritoneal lesions. A difference found in women with established disease "
         "is an association, not evidence that reduced clearance causes onset. The "
         "meta-analysis below found no significant difference in NK cytotoxicity "
-        "between early and advanced stage (also reported in its 2023 conference "
-        "abstract, Hum Reprod 38 Suppl 1 P-339), which does not match the model's "
+        "between early and advanced stage, which does not match the model's "
         "split between a disease-free and a sustained-lesion state.",
         "",
         "## Literature anchor (crude conversion)",
         "",
-        "Pooled NK cytotoxicity, patients minus controls, in % specific lysis "
-        "(Azeze et al. 2024, F&S Reviews 5:100072; mostly K562 targets, not "
-        "endometrium; values not yet verified against the full text). Each "
-        "difference is converted to a control/patient killing-rate ratio by the "
-        "rule below, -ln(1 - f), at the stated control lysis; the interval is "
-        "from the 95% CI of the difference.",
+        "Azeze et al., Changes in the number and activity of natural killer cells "
+        "and its clinical association with endometriosis: systematic review and "
+        f"meta-analysis, {design.META_CITE}; 29 case-control and 2 "
+        "cross-sectional studies from 13 countries, mostly K562 targets. Pooled "
+        "NK cytotoxicity, patients minus controls, in % specific lysis, converted "
+        "to a control/patient killing-rate ratio by the rule under Arms, "
+        "-ln(1 - f), at the stated control lysis; intervals from the 95% CI of "
+        "the difference.",
         "",
-        "| NK source | mean difference (95% CI) | I2 | n | "
-        + " | ".join(f"rate ratio at {x:.0%} control lysis" for x in cl)
-        + " |",
-        "| --- | --- | --- | --- | " + " | ".join("---" for _ in cl) + " |",
-        *[
-            f"| {site} | {p.md:g} ({p.lo:g} to {p.hi:g}) | {p.i2:g}% | {p.n} | "
-            + " | ".join(f"{v[0]:.2f}x ({v[1]:.2f} to {v[2]:.2f})" for v in conv[site])
-            + " |"
-            for site, p in design.NK_LYSIS_META.items()
-        ],
+        f"Primary anchor, {anchor} (the compartment the model describes, and the "
+        "most homogeneous):",
         "",
-        f"Point estimates convert to {min(pts):.2f}x to {max(pts):.2f}x and the "
-        f"intervals to {min(cis):.2f}x to {max(cis):.2f}x, so {contrast:g}x is at "
-        "the upper end. This is a crude conversion: it ignores E:T ratio, target "
-        "type and saturation, and covers NK killing only (an unchanged M1 term "
-        "makes the contrast in R smaller). Blood lytic units (-2.77, -3.91 to "
-        "-1.63) do not convert under this rule.",
+        *conv_head,
+        conv_row(anchor, design.NK_LYSIS_META[anchor]),
         "",
-        "| assumed contrast in R | "
+        "Other compartments:",
+        "",
+        *conv_head,
+        *[conv_row(k, v) for k, v in others.items()],
+        "",
+        "This is a crude conversion: it ignores E:T ratio, target type and "
+        "saturation, and covers NK killing only (an unchanged M1 term makes the "
+        f"contrast in R smaller). Blood lytic units, {ci(lu)}, do not convert "
+        "under this rule.",
+        "",
+        "| contrast in R | "
         + " | ".join(f"donors per group, sd {s}" for s in bsd)
         + " |",
         "| --- | " + " | ".join("---" for _ in bsd) + " |",
@@ -2128,6 +2172,29 @@ def design_brief(
         "",
         f"All five factors vary, rank test, 80% power, {bc['sigma']:.0%} error, "
         f"{bc['replicates']} replicate(s) per arm. {centre}".rstrip(),
+        "",
+        "## NK numbers vs per-cell killing",
+        "",
+        "The same meta-analysis found NK cell percentages not reduced: blood "
+        f"{ci(pc['blood'])} and peritoneal fluid {ci(pc['peritoneal fluid'])}, "
+        f"both non-significant and heterogeneous; uterine {ci(pc['uterine'])}, "
+        "higher. The deficit is in per-cell killing.",
+        "",
+        "- In the model, per-cell killing is omega and density is a separate "
+        "factor (NK killing = omega x gamma x KA). A per-cell defect at "
+        "unchanged density maps onto omega, and the contrast table above is "
+        "computed that way (killing divided by the fold, densities fixed).",
+        "- The model's own disease-free vs sustained-lesion contrast does not "
+        f"have that form. Omega falls {w_fold:.1f}x, but activated NK density "
+        f"falls about {ka_fold / 10 ** math.floor(math.log10(ka_fold)):.0f} x "
+        f"10^{math.floor(math.log10(ka_fold))}-fold and M1 density "
+        f"rises {m1_fold:.0f}-fold, so its "
+        f"{r_free / r_dis:.1f}x contrast in R comes mostly from densities, "
+        "which the meta-analysis does not support.",
+        "- The model uses one omega for NK and M1 cells, so a per-cell defect in "
+        "NK cells alone has no separate parameter.",
+        "- Percentages of lymphocytes are not densities per mL, and the model's "
+        "KA counts activated NK cells only, so the comparison is indirect.",
         "",
         "## Arms (separate wells, no co-culture, no gamma needed)",
         "",
@@ -2178,11 +2245,10 @@ def design_brief(
         "",
         "- Supports reduced clearance: patients' ln R lower than controls' "
         "(two-sided rank test, alpha 0.05).",
-        "- Against it: no difference at the donor count powered for the assumed "
-        f"{contrast:g}x contrast ({nd(f'{contrast:g}', bsd[0])} to "
-        f"{nd(f'{contrast:g}', bsd[-1])} per group). A null result rules out "
-        "only contrasts at least that large; the smallest-contrast column gives "
-        "the bound at each tabulated count.",
+        "- Against it: no difference at the donor count powered for a stated "
+        "contrast (table under Literature anchor). A null result rules out only "
+        "contrasts at least that large; the smallest-contrast column gives the "
+        "bound at each tabulated count.",
         "",
         "## Per-donor rule (secondary) and calibration",
         "",
@@ -2242,14 +2308,15 @@ def design_brief(
         "",
         f"## First ask: a pilot of {pilot} donors",
         "",
-        f"At {contrast:g}x the donor count swings from "
-        f"{nd(f'{contrast:g}', bsd[0])} to {nd(f'{contrast:g}', bsd[-1])} per "
-        "group on the between-donor spread alone, and the spread is unknown. "
-        "The 95% interval for the spread runs from x to "
+        "The pilot has two purposes. First, assay feasibility (including the "
+        "washed vs own-fluid gap) and a rough between-donor spread: at a given "
+        f"contrast, sd {bsd[-1]} needs {min(sd_x):.1f}x to {max(sd_x):.1f}x the "
+        f"donors of sd {s0}, and the 95% interval for the spread runs from x to "
         f"{sd_ci_fold(p_lo):.1f}x ({p_lo} donors) or {sd_ci_fold(p_hi):.1f}x "
-        f"({p_hi} donors), so "
-        "the pilot is an assay feasibility check (including the washed vs "
-        "own-fluid gap) plus a rough spread, and a sizing step follows. Controls "
+        f"({p_hi} donors). Second, an estimate of the contrast against "
+        "autologous endometrial targets, which no well-powered study has made. "
+        f"That single unknown moves the donor count from {min(sd0)} to "
+        f"{max(sd0)} per group at sd {s0}. A sizing step follows. Controls "
         "need surgically confirmed absence of disease and peritoneal fluid, so "
         "a clinical collaborator is required.",
         "",

@@ -85,8 +85,8 @@ FEASIBILITY: dict[str, str] = {
 
 
 @dataclass(frozen=True, slots=True)
-class PooledLysis:
-    """Pooled mean difference in % specific lysis, patients minus controls."""
+class PooledEffect:
+    """Pooled mean difference, patients minus controls, with 95% CI."""
 
     md: float
     lo: float
@@ -96,19 +96,33 @@ class PooledLysis:
 
 
 # Azeze et al. 2024, F&S Reviews 5(2):100072, doi 10.1016/j.xfnr.2024.100072
-# (PROSPERO CRD42022384060, 31 studies; mostly K562 targets). Values as the user read
-# them; full text paywalled here, NOT yet verified. Blood lytic units (MD -2.77,
-# -3.91 to -1.63) are not % lysis and do not convert under the rule below.
-NK_LYSIS_META: dict[str, PooledLysis] = {
-    "blood": PooledLysis(-8.01, -13.0, -3.02, 40.27, 187),
-    "peritoneal fluid": PooledLysis(-9.94, -13.53, -6.34, 0.0, 110),
-    "uterine": PooledLysis(-12.1, -17.95, -6.27, 16.75, 104),
+# (PROSPERO CRD42022384060; 29 case-control and 2 cross-sectional studies, 13
+# countries; mostly K562 targets). Verified by the user against the publisher
+# abstract (ScienceDirect S2666571924000057), 2026-12-24.
+META_CITE = "F&S Reviews 2024;5(2):100072, doi 10.1016/j.xfnr.2024.100072"
+# NK cytotoxicity, % specific lysis
+NK_LYSIS_META: dict[str, PooledEffect] = {
+    "peritoneal fluid": PooledEffect(-9.94, -13.53, -6.34, 0.0, 110),
+    "blood": PooledEffect(-8.01, -13.0, -3.02, 40.27, 187),
+    "uterine": PooledEffect(-12.1, -17.95, -6.27, 16.75, 104),
+}
+PRIMARY_ANCHOR = "peritoneal fluid"  # the model's compartment, I2 0%
+# blood NK cytotoxicity in lytic units: not % lysis, does not convert below
+NK_LYTIC_UNITS_META = PooledEffect(-2.77, -3.91, -1.63, 0.0, 74)
+# NK cell percentages
+NK_PERCENT_META: dict[str, PooledEffect] = {
+    "blood": PooledEffect(1.94, -0.52, 4.39, 94.52, 915),
+    "peritoneal fluid": PooledEffect(2.12, -5.26, 9.5, 96.59, 397),
+    "uterine": PooledEffect(3.91, 1.63, 6.19, 0.0, 149),
 }
 
-# Oosterlynck 1991: lysis of patients' endometrial cells by heterologous male-donor
-# effectors, %, by stage. The abstract (PMID 2065804) says the decrease persisted,
-# less pronounced, with heterologous effectors, and attributes part of the defect to
-# endometrial resistance; these numbers are from a secondary summary, NOT verified.
+# Oosterlynck 1991 (one study): lysis of autologous endometrium, controls vs
+# patients, roughly AUTOLOGOUS_FOLD in rate (user's reading); and lysis of patients'
+# endometrial cells by heterologous male-donor effectors, %, by stage. The abstract
+# (PMID 2065804) says the decrease persisted, less pronounced, with heterologous
+# effectors, and attributes part of the defect to endometrial resistance; the numbers
+# are from a secondary summary, NOT verified.
+AUTOLOGOUS_FOLD = 4.0
 HETEROLOGOUS_LYSIS = (18.7, 22.3, 11.2, 11.7)
 
 
