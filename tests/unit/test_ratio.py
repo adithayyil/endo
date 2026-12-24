@@ -116,3 +116,14 @@ def test_min_detectable_fold_shrinks_with_donors() -> None:
     assert f40 is not None
     assert 1.0 < f40 < f10
     assert ratio.group_power(c, a, a, 0.5, 0.2, 1, 10, kappa_b=f10) >= 0.8
+
+
+def test_donors_needed_falls_with_contrast() -> None:
+    lw = np.log(10.0) * np.linspace(-7, -4, 31)
+    c = ratio.Curve(lw, np.exp(lw) * 1e5, np.exp(lw) * 1e4, np.full_like(lw, 0.86))
+    a = np.log(1e-5)
+    n2 = ratio.donors_needed(c, a, a, 0.5, 0.2, 1, kappa_b=2.0)
+    n5 = ratio.donors_needed(c, a, a, 0.5, 0.2, 1, kappa_b=5.0)
+    assert n2 is not None
+    assert n5 is not None
+    assert n5 < n2

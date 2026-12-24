@@ -62,3 +62,12 @@ def test_kappa_scales_dish_killing_per_effector() -> None:
         design.readouts([a], v, {"nk": 1.0, "mac": 1.0})[0]
         == design.readouts([a], v)[0]
     )
+
+
+def test_lysis_rate_ratio() -> None:
+    assert design.lysis_rate_ratio(0.5, 0.0) == pytest.approx(1.0)
+    # 50% -> 25% lysis: ln 0.5 / ln 0.75
+    assert design.lysis_rate_ratio(0.5, -25.0) == pytest.approx(
+        math.log(0.5) / math.log(0.75)
+    )
+    assert design.lysis_rate_ratio(0.4, -10.0) > design.lysis_rate_ratio(0.4, -5.0)

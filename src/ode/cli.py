@@ -1540,6 +1540,12 @@ def design_ratio(
     kappa_sigma: Annotated[
         float, typer.Option(help="assay error for the differential-kappa grid")
     ] = 0.2,
+    contrasts: Annotated[
+        str, typer.Option(help="assumed patient/control folds in R to power for")
+    ] = "1.3,2,3,5",
+    contrast_sds: Annotated[
+        str, typer.Option(help="between-donor sds for the contrast grid")
+    ] = "0.5,1.0",
 ) -> None:
     """Per-donor ratio rule (nk + mac killing over net growth) and donor power."""
     import json
@@ -1771,6 +1777,39 @@ def design_ratio(
         diff["models"][mname] = rows
     diff["d"] = ds
     report["differential_kappa"] = diff
+
+    # donors per group for an assumed contrast f: patients' killing = controls' / f,
+    # both groups around the default truth; five factors vary, rank test
+    by_f: dict[str, Any] = {
+        "sigma": kappa_sigma,
+        "replicates": nr,
+        "test": "mannwhitney",
+        "d_max": 4000,
+        "donors": {},
+    }
+    console.print(f"[bold]donors per group by assumed contrast, sigma {kk}[/]")
+    for f in (float(x) for x in contrasts.split(",")):
+        row_f = {
+            f"{sd:g}": ratio.donors_needed(
+                c,
+                a,
+                a,
+                ratio.Spread.uniform(sd),
+                kappa_sigma,
+                nr,
+                power,
+                d_max=by_f["d_max"],
+                test="mannwhitney",
+                kappa_b=f,
+            )
+            for sd in (float(x) for x in contrast_sds.split(","))
+        }
+        by_f["donors"][f"{f:g}"] = row_f
+        console.print(
+            f"  {f:g}x: " + "  ".join(f"sd {k} -> {v}" for k, v in row_f.items()),
+            highlight=False,
+        )
+    report["donors_by_contrast"] = by_f
     report["replicates_used_for_donors"] = n_rep
     report["conditions"] = design.CONDITIONS
     report["curve"] = {
@@ -1793,6 +1832,9 @@ def design_ratio(
             "on per-donor ln R. donors_full_spread and the five-factor "
             "differential-kappa grid: Mann-Whitney on R, donors with net growth "
             "<= 0 kept as R = inf",
+            "donors_by_contrast": "both groups around the default truth, patients' "
+            "killing divided by the assumed fold; five factors, Mann-Whitney; "
+            "null = more than d_max donors",
             "assumption": "dish killing = in vivo omega / kappa; neither arm "
             "carries M2 support at the donor's level; donor densities known; "
             "confirmation in the disease regime rests on the flagged mac arm",
@@ -1914,6 +1956,15 @@ def design_brief(
         "docs/lab-brief.md"
     ),
     pilot: Annotated[str, typer.Option(help="pilot donor range, lo-hi")] = "6-10",
+    contrast: Annotated[
+        float, typer.Option(help="assumed patient/control fold in R (in ratio.json)")
+    ] = 2.0,
+    centre_max: Annotated[
+        int, typer.Option(help="donors per group one centre can supply (assumed)")
+    ] = 40,
+    control_lysis: Annotated[
+        str, typer.Option(help="control specific lysis for the literature conversion")
+    ] = "0.4,0.5,0.6",
 ) -> None:
     """Render the one-page lab brief from results/design/{ratio,two_condition}.json.
 
@@ -1941,7 +1992,6 @@ def design_brief(
     full = r["donors_full_spread"]
     floor = r["donors_omega_only_floor"]
     sds = list(full)
-    d_lo, d_hi = full[sds[0]][sg[1]], full[sds[-1]][sg[1]]
     t = r["truths"]
     r_free, r_dis = float(t["default"]["R"]), float(t["disease"]["R"])
     m = tc["models"]["five_factors_mannwhitney"]
@@ -1964,6 +2014,53 @@ def design_brief(
         return f"{model[f'n{n}_d{d:g}'][key][stat]:.2f}"
 
     d_others = sorted({v["d_other"] for v in m.values()})
+    bc = r["donors_by_contrast"]
+    bsd = list(next(iter(bc["donors"].values())))
+    if f"{contrast:g}" not in bc["donors"]:
+        raise typer.BadParameter(f"{contrast:g}x not in ratio.json donors_by_contrast")
+
+    def nd(f: str, s: str) -> str:
+        v = bc["donors"][f][s]
+        return f"> {bc['d_max']}" if v is None else str(v)
+
+    def tag(f: str) -> str:
+        if float(f) == contrast:
+            return f"{f}x (default, literature-anchored)"
+        if round(float(f)) == round(r_free / r_dis):
+            return f"{f}x (model's own, {r_free / r_dis:.1f}x)"
+        return f"{f}x"
+
+    at_f = [bc["donors"][f"{contrast:g}"][s] for s in bsd]
+    over = [s for s, v in zip(bsd, at_f, strict=True) if v is None or v > centre_max]
+    if len(over) == len(bsd):
+        centre = (
+            f"At {contrast:g}x every tabulated spread needs more than the "
+            f"{centre_max} donors per group one centre is assumed to supply, so "
+            "the main study needs several centres."
+        )
+    elif over:
+        centre = (
+            f"At {contrast:g}x a between-donor sd of {' or '.join(over)} needs more "
+            f"than the {centre_max} donors per group one centre is assumed to "
+            "supply, so the main study would need several centres."
+        )
+    else:
+        centre = ""
+    cl = [float(x) for x in control_lysis.split(",")]
+    conv = {
+        site: [
+            (
+                design.lysis_rate_ratio(x, p.md),
+                design.lysis_rate_ratio(x, p.hi),
+                design.lysis_rate_ratio(x, p.lo),
+            )
+            for x in cl
+        ]
+        for site, p in design.NK_LYSIS_META.items()
+    }
+    pts = [v[0] for row in conv.values() for v in row]
+    cis = [w for row in conv.values() for v in row for w in v[1:]]
+    stages = " / ".join(f"{x:g}" for x in design.HETEROLOGOUS_LYSIS)
     lines = [
         "# Lab brief: an in vitro test of reduced clearance",
         "",
@@ -1979,14 +2076,58 @@ def design_brief(
         "ln R between patients and surgically confirmed controls; the per-donor "
         "R > 1 rule is secondary.",
         "",
-        f"**Effect size.** The design is powered for a patient/control difference "
-        f"of about {r_free / r_dis:.0f}x in R: {r_free:.2f} in the model's "
-        f"disease-free state against {r_dis:.2f} in its sustained-lesion state. "
-        "Both come from the model, not from observation.",
+        f"**Effect size.** The assumed patient/control contrast in R is a "
+        f"parameter, here {contrast:g}x, anchored on the literature below. The "
+        f"model's own contrast is {r_free / r_dis:.1f}x: R = {r_free:.2f} in its "
+        f"disease-free state against {r_dis:.2f} in its sustained-lesion state, "
+        "from the model, not from observation.",
         "",
         "**Population.** The model describes the onset of early, superficial "
         "peritoneal lesions. A difference found in women with established disease "
-        "is an association, not evidence that reduced clearance causes onset.",
+        "is an association, not evidence that reduced clearance causes onset. The "
+        "meta-analysis below found no significant difference in NK cytotoxicity "
+        "between early and advanced stage (also reported in its 2023 conference "
+        "abstract, Hum Reprod 38 Suppl 1 P-339), which does not match the model's "
+        "split between a disease-free and a sustained-lesion state.",
+        "",
+        "## Literature anchor (crude conversion)",
+        "",
+        "Pooled NK cytotoxicity, patients minus controls, in % specific lysis "
+        "(Azeze et al. 2024, F&S Reviews 5:100072; mostly K562 targets, not "
+        "endometrium; values not yet verified against the full text). Each "
+        "difference is converted to a control/patient killing-rate ratio by the "
+        "rule below, -ln(1 - f), at the stated control lysis; the interval is "
+        "from the 95% CI of the difference.",
+        "",
+        "| NK source | mean difference (95% CI) | I2 | n | "
+        + " | ".join(f"rate ratio at {x:.0%} control lysis" for x in cl)
+        + " |",
+        "| --- | --- | --- | --- | " + " | ".join("---" for _ in cl) + " |",
+        *[
+            f"| {site} | {p.md:g} ({p.lo:g} to {p.hi:g}) | {p.i2:g}% | {p.n} | "
+            + " | ".join(f"{v[0]:.2f}x ({v[1]:.2f} to {v[2]:.2f})" for v in conv[site])
+            + " |"
+            for site, p in design.NK_LYSIS_META.items()
+        ],
+        "",
+        f"Point estimates convert to {min(pts):.2f}x to {max(pts):.2f}x and the "
+        f"intervals to {min(cis):.2f}x to {max(cis):.2f}x, so {contrast:g}x is at "
+        "the upper end. This is a crude conversion: it ignores E:T ratio, target "
+        "type and saturation, and covers NK killing only (an unchanged M1 term "
+        "makes the contrast in R smaller). Blood lytic units (-2.77, -3.91 to "
+        "-1.63) do not convert under this rule.",
+        "",
+        "| assumed contrast in R | "
+        + " | ".join(f"donors per group, sd {s}" for s in bsd)
+        + " |",
+        "| --- | " + " | ".join("---" for _ in bsd) + " |",
+        *[
+            f"| {tag(f)} | " + " | ".join(nd(f, s) for s in bsd) + " |"
+            for f in bc["donors"]
+        ],
+        "",
+        f"All five factors vary, rank test, 80% power, {bc['sigma']:.0%} error, "
+        f"{bc['replicates']} replicate(s) per arm. {centre}".rstrip(),
         "",
         "## Arms (separate wells, no co-culture, no gamma needed)",
         "",
@@ -2001,7 +2142,8 @@ def design_brief(
         "",
         "Killing rates are scaled to the donor's peritoneal NK and M1 densities.",
         "R is a ratio of rates. The model reads specific lysis f after an assay "
-        f"of {design.LYSIS_TAU * 24:g} h at {design.DEFAULT_K:.1e} effectors/mL "
+        f"of {design.LYSIS_TAU * 24:g} h at {design.DEFAULT_K / 1e5:g} x 10^5 "
+        "effectors/mL "
         "as a per-target killing rate -ln(1 - f) / duration, and scales it by "
         "the donor's peritoneal density / the well density. Net growth is "
         "ln(final / initial target count) / culture time, over "
@@ -2013,13 +2155,14 @@ def design_brief(
         "",
         "## Replicates and donors",
         "",
-        f"Replicates per arm for 80% power at {pct} assay error: "
+        f"At the model's own contrast ({r_free / r_dis:.1f}x). Replicates per arm "
+        f"for 80% power at {pct} assay error: "
         f"reject reduced clearance {reps('reject_default')}; confirm it "
         f"{reps('confirm_disease_kappa_mac_1')}.",
         "",
         "| between-donor sd | donors per group, all five factors vary (rank "
-        "test) | smallest contrast in R detected (80%) | omega only (floor) "
-        "| smallest contrast, floor |",
+        "test) | smallest contrast in R detected (80%) | omega only (floor, "
+        "t-test) | smallest contrast, floor |",
         "| --- | --- | --- | --- | --- |",
         *[
             f"| {s} | {full[s][sg[1]]} | {fold(s, 'five_factors')} "
@@ -2035,10 +2178,11 @@ def design_brief(
         "",
         "- Supports reduced clearance: patients' ln R lower than controls' "
         "(two-sided rank test, alpha 0.05).",
-        "- Against it: no difference at the donor counts above. Those counts "
-        f"give 80% power for a {r_free / r_dis:.0f}x contrast; the table gives "
-        "the smallest contrast each count detects, so a null result rules out "
-        "only contrasts at least that large.",
+        "- Against it: no difference at the donor count powered for the assumed "
+        f"{contrast:g}x contrast ({nd(f'{contrast:g}', bsd[0])} to "
+        f"{nd(f'{contrast:g}', bsd[-1])} per group). A null result rules out "
+        "only contrasts at least that large; the smallest-contrast column gives "
+        "the bound at each tabulated count.",
         "",
         "## Per-donor rule (secondary) and calibration",
         "",
@@ -2079,11 +2223,28 @@ def design_brief(
         "- log-normal assay error, equal across arms; scenario values for "
         "between-donor spread, not sourced",
         "- all numbers come from the model fitted to its own synthetic data",
+        "- all clearance is attributed to effectors. Oosterlynck 1991 found the "
+        "defect persisted, less pronounced, with heterologous effectors, and "
+        "attributed part of it to endometrial resistance; patients' endometrial "
+        f"cells were lysed {stages}% by stage by male-donor effectors (secondary "
+        "summary, not verified). Part of a real deficit may therefore be target "
+        "resistance, which the model has no term for. An assay with each donor's "
+        "own cells on both sides cannot separate the two",
+        "",
+        "## Design option (flag): crossed effectors x targets",
+        "",
+        "Patient and control effectors, each against patient and control "
+        "endometrial targets (2 x 2). The effector contrast at fixed targets "
+        "measures the killing defect; the target contrast at fixed effectors "
+        "measures target resistance. Flagged: it needs heterologous pairing "
+        "(HLA mismatch may add allo-killing), the model has no resistance term to "
+        "map the target contrast onto, and it is not powered here.",
         "",
         f"## First ask: a pilot of {pilot} donors",
         "",
-        f"The donor count swings from {d_lo} to {d_hi} per group on the "
-        "between-donor spread alone, and the spread is unknown. "
+        f"At {contrast:g}x the donor count swings from "
+        f"{nd(f'{contrast:g}', bsd[0])} to {nd(f'{contrast:g}', bsd[-1])} per "
+        "group on the between-donor spread alone, and the spread is unknown. "
         "The 95% interval for the spread runs from x to "
         f"{sd_ci_fold(p_lo):.1f}x ({p_lo} donors) or {sd_ci_fold(p_hi):.1f}x "
         f"({p_hi} donors), so "

@@ -352,13 +352,19 @@ def donors_needed(
     d_max: int = 1000,
     seed: int = 0,
     test: str = "welch",
+    kappa_b: float = 1.0,
 ) -> int | None:
-    """Smallest donors per group reaching ``power`` (bisection; power ~ monotone)."""
+    """Smallest donors per group reaching ``power`` (bisection; power ~ monotone).
+
+    ``kappa_b`` divides group b's killing, so ``ln_omega_a == ln_omega_b`` with
+    ``kappa_b = f`` powers for an f-fold contrast in R.
+    """
 
     def pw(d: int) -> float:
         return group_power(
-            c, ln_omega_a, ln_omega_b, tau, sigma, n_rep, d, seed=seed, test=test
-        )
+            c, ln_omega_a, ln_omega_b, tau, sigma, n_rep, d,
+            seed=seed, test=test, kappa_b=kappa_b,
+        )  # fmt: skip
 
     lo, hi = 2, 2
     while pw(hi) < power:

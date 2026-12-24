@@ -84,6 +84,43 @@ FEASIBILITY: dict[str, str] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class PooledLysis:
+    """Pooled mean difference in % specific lysis, patients minus controls."""
+
+    md: float
+    lo: float
+    hi: float
+    i2: float
+    n: int
+
+
+# Azeze et al. 2024, F&S Reviews 5(2):100072, doi 10.1016/j.xfnr.2024.100072
+# (PROSPERO CRD42022384060, 31 studies; mostly K562 targets). Values as the user read
+# them; full text paywalled here, NOT yet verified. Blood lytic units (MD -2.77,
+# -3.91 to -1.63) are not % lysis and do not convert under the rule below.
+NK_LYSIS_META: dict[str, PooledLysis] = {
+    "blood": PooledLysis(-8.01, -13.0, -3.02, 40.27, 187),
+    "peritoneal fluid": PooledLysis(-9.94, -13.53, -6.34, 0.0, 110),
+    "uterine": PooledLysis(-12.1, -17.95, -6.27, 16.75, 104),
+}
+
+# Oosterlynck 1991: lysis of patients' endometrial cells by heterologous male-donor
+# effectors, %, by stage. The abstract (PMID 2065804) says the decrease persisted,
+# less pronounced, with heterologous effectors, and attributes part of the defect to
+# endometrial resistance; these numbers are from a secondary summary, NOT verified.
+HETEROLOGOUS_LYSIS = (18.7, 22.3, 11.2, 11.7)
+
+
+def lysis_rate_ratio(control: float, diff_pct: float) -> float:
+    """Control / patient killing-rate ratio implied by a lysis difference.
+
+    Uses the brief's rule rate = -ln(1 - f) / duration at equal duration and
+    density. Crude: ignores E:T, target cell type and assay saturation.
+    """
+    return math.log1p(-control) / math.log1p(-(control + diff_pct / 100.0))
+
+
 # Assay conditions that modify an arm rather than add kinetics. Same readout model.
 CONDITIONS: dict[str, str] = {
     "washed": (
