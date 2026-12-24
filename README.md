@@ -26,7 +26,7 @@ analysis and an in vitro assay design built on top of it.
 Each result's manifest records the commit and whether tracked files had changes
 when the run started.
 
-- From clean commits: the design ratio (`bc36f19`), the two-condition design and
+- From clean commits: the design ratio (`458dce5`), the two-condition design and
   the hysteresis (`fe8b0ca`), and the base and supplement sweeps (`dfc2ea5`).
 - From earlier trees with changes: the identifiability and multistart studies,
   Morris/Sobol, the assay and structural designs, and the other repro results.
